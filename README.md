@@ -260,6 +260,19 @@ Heslo se mění v nastavení účtu po zadání současného hesla. Po úspěšn
 změně zůstane aktuální relace přihlášená. Ostatní relace stejného účtu
 budou vyžadovat nové přihlášení.
 
+### Recording quality
+
+Dabing requests 320 kb/s from the browser's microphone recorder. The actual
+capture bitrate depends on the browser and its selected codec. The app
+encodes new microphone takes, imported audio, and downloadable copies with
+effects as mono 44.1 kHz MP3 at a constant 320 kb/s using LAME's highest
+quality mode. Normal downloads of earlier takes still serve the stored
+source bytes.
+
+A three-minute take is about 7.2 MB. Set PHP's `upload_max_filesize` to at
+least `8M` and `post_max_size` to at least `10M` to allow a full take
+with multipart form overhead.
+
 ## Export ZIP
 
 Ovládací prvek ZIP v horní liště knihy stáhne všechny její uložené pokusy

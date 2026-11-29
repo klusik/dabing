@@ -8,7 +8,7 @@ declare(strict_types=1);
  * File: scripts/audit.php
  * Module Type: CI audit orchestrator
  * Purpose: Run the repository BASIC source, schema, and application checks.
- * Responsibilities: Check sources and DDL and run import regressions.
+ * Responsibilities: Check sources and DDL and run application regressions.
  * Author: Rudolf Klusal
  * License: All rights reserved
  */
@@ -889,13 +889,18 @@ function auditSchema(): void
     ));
 }
 
-/** Run validator and HTTP regressions against the production application.
- * @return void No return value.
+/** Run import and MP3 encoder regressions against the production sources.
+ * @return void No return value. A failed regression stops the audit.
  */
-function auditImports(): void
+function auditApplicationRegressions(): void
 {
-    foreach (['audit-script-import.php', 'audit-import-http.php'] as $test) {
-        $result = runCommand([PHP_BINARY, dirname(__DIR__) . '/scripts/' . $test]);
+    $tests = [
+        'audit-mp3-worker.js' => 'node',
+        'audit-script-import.php' => PHP_BINARY,
+        'audit-import-http.php' => PHP_BINARY,
+    ];
+    foreach ($tests as $test => $runtime) {
+        $result = runCommand([$runtime, dirname(__DIR__) . '/scripts/' . $test]);
         if ($result['stdout'] !== '') {
             fwrite(STDOUT, $result['stdout']);
         }
@@ -914,7 +919,7 @@ try {
         fail($error->getMessage());
     }
     auditSchema();
-    auditImports();
+    auditApplicationRegressions();
 } catch (Throwable $error) {
     fail('Audit could not complete (' . get_class($error) . ').');
 }
