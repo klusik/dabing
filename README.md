@@ -273,31 +273,36 @@ pro velikost archivu.
 
 ## Invitation email
 
-Invitation emails and role assignment notices use PHP `mail()`. The sender is
-selected in this order: a valid explicit `from` in protected
-`storage/mail.php`, the signed-in administrator when their safe mailbox domain
-matches the public host or one of its parent domains, then the first enabled
-global administrator by account ID with a matching safe mailbox. If no valid
-mailbox matches, PHP uses its configured server default.
+Invitation emails and role assignment notices use PHP `mail()`. The visible
+`From` header uses the authenticated administrator's exact profile name and
+exact email address, for example `dark <dark@email.abc>`. Replies default to
+that address. For a legacy account with an invalid email address, a valid
+`from` in protected
+`storage/mail.php` supplies the `From` address; otherwise PHP uses its
+configured default.
 
-When a different authorized mailbox is used, `From` shows the signed-in
-administrator's display name followed by `(Dabing)`, and `Reply-To` keeps their
-exact safe mailbox. Copy `config/mail.example.php` to protected
-`storage/mail.php` to set an explicit `from`, which overrides automatic
-selection. The public invitation link is still built from the validated public
-request URL; Apache's internal rewrite path does not change the public
-subdirectory.
+The envelope sender is selected separately: a valid configured `from`, the
+authenticated administrator when their safe mailbox domain matches the public
+host or one of its parent domains, then the first enabled global administrator
+by account ID with a matching safe mailbox. If no valid mailbox matches, PHP
+uses its configured default. A configured `from` overrides envelope selection
+and supplies the visible `From` only for a legacy account with an invalid email.
+Copy `config/mail.example.php` to protected `storage/mail.php` to set it. The
+public invitation link is built from the validated public request URL; Apache's
+internal rewrite path does not change the public subdirectory.
 
 Laragon can use Mailpit. In `storage/mail.php`, the optional `smtp_host` and
 `smtp_port` keys configure direct SMTP for PHP on Windows. When `sendmail_path`
 is set, Dabing uses that configured command and checks its exit status. The
 default local Mailpit receives mail on port 1025 and displays it on port 8025.
 
-For hosting, configure mail authentication for the domain and sending source
-used by the server. See [VEDOS documentation on SPF, DKIM, DMARC, and PHP
-`mail()`](https://kb.vedos.cz/maily-spf-dkim-dmarc/). These checks can affect
-whether a recipient accepts or filters a message; transport acceptance alone
-does not confirm inbox delivery.
+For a site sending as an administrator mailbox on an unrelated external domain,
+the hosting server may not be authorized to send as that domain. Configure
+authentication for the actual sending source and visible `From` domain; this
+cannot be corrected by changing the displayed address alone. See [VEDOS
+guidance for PHP `mail()` and SPF, DKIM, and DMARC](https://kb.vedos.cz/maily-spf-dkim-dmarc/)
+and [Gmail sender requirements](https://support.google.com/mail/answer/81126).
+Transport acceptance alone does not confirm inbox delivery.
 
 ### Delivery troubleshooting
 

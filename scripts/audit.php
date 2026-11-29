@@ -171,12 +171,13 @@ function auditMailTransport(): void
         $sender = 'admin+tag@example.test';
         $externalAdmin = 'manager+reply@external.test';
         $fallbackSender = 'site-admin@books.example.test';
-        $adminDisplayName = 'Ředitel Černý (Dabing)';
-        $encodedAdminDisplayName = '=?UTF-8?B?'
-            . base64_encode($adminDisplayName) . '?= <' . $fallbackSender . '>';
-        $configuredAdminName = 'Správce Novák (Dabing)';
-        $encodedConfiguredAdminName = '=?UTF-8?B?'
-            . base64_encode($configuredAdminName) . '?= <' . $configuredFrom . '>';
+        $encodedCzechFrom = '=?UTF-8?B?'
+            . base64_encode('Patrik Kořenář') . '?= <' . $externalAdmin . '>';
+        $encodedConfiguredCzechFrom = '=?UTF-8?B?'
+            . base64_encode('Patrik Kořenář') . '?= <' . $externalAdmin . '>';
+        $darkAdmin = 'dark@email.abc';
+        $encodedDarkFrom = '=?UTF-8?B?' . base64_encode('dark')
+            . '?= <' . $darkAdmin . '>';
         $childCode = 'require ' . var_export($root . '/app/FormError.php', true) . ';'
             . 'require ' . var_export($root . '/app/Http.php', true) . ';'
             . 'require ' . var_export($root . '/app/services/InviteMailer.php', true) . ';'
@@ -210,7 +211,16 @@ function auditMailTransport(): void
             . '$invalidAdmin = "admin" . chr(10) . "@books.example.test";'
             . 'if (!$mailer->sendInvite("invalid-admin@dabing.test",'
             . '"ffeeddccbbaa00998877665544332211", [],'
-            . '"28. 11. 2026 12:00 Europe/Prague", $invalidAdmin)) { exit(26); }';
+            . '"28. 11. 2026 12:00 Europe/Prague", $invalidAdmin)) { exit(26); }'
+            . 'if (!$configuredMailer->sendRoleAssignmentNotice('
+            . '"legacy-invalid@dabing.test", 75, "Legacy book", ["Pilot"], '
+            . '$invalidAdmin)) { exit(28); }'
+            . '$darkMailer = new \\Dabing\\InviteMailer($defaultStorage,'
+            . 'static fn (): array => ["site-admin@books.example.test"]);'
+            . 'if (!$darkMailer->sendInvite("dark-test@dabing.test",'
+            . '"8899aabbccddeeff0011223344556677", [],'
+            . '"28. 11. 2026 12:00 Europe/Prague", "dark@email.abc", "dark")) '
+            . '{ exit(29); }';
         $sendmailPath = '/bin/sh ' . escapeshellarg($captureCommand) . ' -t -i';
         $stage = 'run PHP mail fixtures';
         $result = runCommand([
@@ -239,8 +249,8 @@ function auditMailTransport(): void
             $matches,
             PREG_SET_ORDER
         );
-        if ($matchCount !== 6) {
-            throw new RuntimeException('Native mail capture did not contain six messages.');
+        if ($matchCount !== 8) {
+            throw new RuntimeException('Native mail capture did not contain eight messages.');
         }
         $stage = 'validate sender and message assertions';
         $headersByMessage = [];
@@ -259,6 +269,7 @@ function auditMailTransport(): void
             $messages[] = quoted_printable_decode($messageParts[1]);
         }
         $headerValue = static function (string $message, string $header): ?string {
+            $message = preg_replace('/\r?\n[\t ]+/', ' ', $message) ?? $message;
             if (preg_match('/^' . preg_quote($header, '/')
                 . ':\\s*([^\\r\\n]*)/mi', $message, $headerMatch) !== 1) {
                 return null;
@@ -309,17 +320,21 @@ function auditMailTransport(): void
         $expectedFrom = [
             $sender,
             $sender,
+            $externalAdmin,
+            $encodedCzechFrom,
+            $encodedConfiguredCzechFrom,
             null,
-            $encodedAdminDisplayName,
-            $encodedConfiguredAdminName,
-            null,
+            $configuredFrom,
+            $encodedDarkFrom,
         ];
         $expectedReplyTo = [
             null,
             null,
-            $externalAdmin,
-            $externalAdmin,
-            $externalAdmin,
+            null,
+            null,
+            null,
+            null,
+            null,
             null,
         ];
         $expectedEnvelope = [
@@ -329,6 +344,13 @@ function auditMailTransport(): void
             $fallbackSender,
             $configuredFrom,
             null,
+            $configuredFrom,
+            $fallbackSender,
+        ];
+        $expectedDisplayNames = [
+            3 => 'Patrik Kořenář',
+            4 => 'Patrik Kořenář',
+            7 => 'dark',
         ];
         foreach ($messages as $index => $message) {
             $stage = 'validate message ' . ($index + 1) . ' sender and arguments';
@@ -345,6 +367,19 @@ function auditMailTransport(): void
                 throw new RuntimeException(
                     'Mail From assertion failed.'
                 );
+            }
+            if (array_key_exists($index, $expectedDisplayNames)) {
+                if (preg_match(
+                    '/\A=\?UTF-8\?B\?([^?]+)\?=/D',
+                    (string) $from,
+                    $encodedName
+                ) !== 1
+                    || base64_decode($encodedName[1], true)
+                        !== $expectedDisplayNames[$index]) {
+                    throw new RuntimeException(
+                        'Authenticated From display name was not preserved.'
+                    );
+                }
             }
             if ($replyTo !== $expectedReplyTo[$index]) {
                 $safeDetail = 'Reply-To mismatch: expected '
@@ -374,6 +409,8 @@ function auditMailTransport(): void
                     'fallback@dabing.test',
                     'configured@dabing.test',
                     'invalid-admin@dabing.test',
+                    'legacy-invalid@dabing.test',
+                    'dark-test@dabing.test',
                 ][$index]) {
                 throw new RuntimeException(
                     'Captured recipient, MIME type, or public base URL was incorrect.'
@@ -387,6 +424,8 @@ function auditMailTransport(): void
             ['route=email-join'],
             ['route=project&id=74', 'Pilot'],
             [],
+            ['route=project&id=75', 'Pilot'],
+            ['route=email-join'],
         ];
         foreach ($expectedContent as $index => $needles) {
             $stage = 'validate message ' . ($index + 1) . ' route and content';
