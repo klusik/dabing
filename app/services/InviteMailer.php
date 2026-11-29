@@ -21,17 +21,17 @@ use Throwable;
 /** Sends mail only for an explicit invitation or role assignment action. */
 final class InviteMailer
 {
-    /** @var int Encoded-word payload limit; Units: bytes; Scope: mail headers;
-     * Consumers: encodedDisplayName(); Rationale: 45 UTF-8 bytes encode to
-     * at most 60 base64 characters, keeping RFC 2047 words below 75 chars.
+    /** @var int RFC 2047 payload bound; Units: UTF-8 bytes; Scope: one encoded
+     * name word; Consumers: encodedDisplayName(); Rationale: 42 bytes produce
+     * 56 base64 chars, keeping the first word after "From: " within 76 chars.
      */
-    private const DISPLAY_NAME_CHUNK_BYTES = 45;
+    private const DISPLAY_NAME_CHUNK_BYTES = 42;
 
-    /** @var int Display-name cap; Units: bytes; Scope: one From header;
-     * Consumers: encodedDisplayName(); Rationale: limits encoded header size
-     * while retaining useful names. Value: 180 UTF-8 bytes including suffix.
+    /** @var int Folded header line limit; Units: characters; Scope: From header;
+     * Consumers: messageHeaders(); Rationale: keeps generated header lines
+     * within the conventional 76-character limit. Value: 76 characters.
      */
-    private const MAX_DISPLAY_NAME_BYTES = 180;
+    private const FROM_ENCODED_LINE_LENGTH = 76;
 
     private readonly string $configPath;
     private readonly ?Closure $siteAdministratorEmails;
@@ -207,14 +207,16 @@ final class InviteMailer
         string $adminName,
         array $config
     ): bool {
-        $sender = $this->senderSelection(
+        $senders = $this->senderSelection(
             $adminEmail, $publicBase, $config['from']
         );
+        $displayName = $senders['from'] === $adminEmail
+            && $this->isSafeMailbox($adminEmail) ? $adminName : null;
         $headers = $this->messageHeaders(
-            $boundary, $sender['from'], $sender['reply_to'], $adminName
+            $boundary, $senders['from'], $displayName
         );
         $send = fn (): bool => $this->sendTransport(
-            $recipient, $subject, $body, $headers, $sender['from']
+            $recipient, $subject, $body, $headers, $senders['envelope']
         );
         if (PHP_OS_FAMILY !== 'Windows') {
             return $send();
@@ -226,8 +228,8 @@ final class InviteMailer
             );
         }
         $settings = [];
-        if ($sender['from'] !== null) {
-            $settings['sendmail_from'] = $sender['from'];
+        if ($senders['envelope'] !== null) {
+            $settings['sendmail_from'] = $senders['envelope'];
         }
         if ($config['smtp_host'] !== null && $config['smtp_port'] !== null) {
             $settings['SMTP'] = $config['smtp_host'];
@@ -317,11 +319,11 @@ final class InviteMailer
         }
     }
 
-    /** Choose a safe sender based on configured mail and the public host.
+    /** Select the literal From address and independent transport envelope.
      * @param string $adminEmail Email from the refreshed account, possibly legacy-invalid.
      * @param string $publicBase Validated browser-visible public base URL.
      * @param string|null $configuredFrom Validated explicit mail sender or null.
-     * @return array{from:?string,reply_to:?string} Safe header and envelope sender choices.
+     * @return array{from:?string,envelope:?string} Validated header From and envelope addresses.
      */
     private function senderSelection(
         string $adminEmail,
@@ -329,18 +331,15 @@ final class InviteMailer
         ?string $configuredFrom
     ): array {
         $safeAdminEmail = $this->isSafeMailbox($adminEmail) ? $adminEmail : null;
-        // Legacy accounts may predate mailbox validation, so keep the server fallback usable.
         if ($configuredFrom !== null) {
-            $replyTo = $safeAdminEmail !== null
-                && strcasecmp($configuredFrom, $safeAdminEmail) !== 0
-                ? $safeAdminEmail : null;
             return [
-                'from' => $configuredFrom,
-                'reply_to' => $replyTo,
+                // Legacy accounts may predate mailbox validation; use configured From then.
+                'from' => $safeAdminEmail ?? $configuredFrom,
+                'envelope' => $configuredFrom,
             ];
         }
         if ($safeAdminEmail === null) {
-            return ['from' => null, 'reply_to' => null];
+            return ['from' => null, 'envelope' => null];
         }
         $host = $this->publicDnsHost($publicBase);
         $domain = strtolower(substr(strrchr($safeAdminEmail, '@') ?: '', 1));
@@ -349,17 +348,11 @@ final class InviteMailer
             && $this->isSafeEnvelopeMailbox($safeAdminEmail)) {
             return [
                 'from' => $safeAdminEmail,
-                'reply_to' => null,
+                'envelope' => $safeAdminEmail,
             ];
         }
         $fallbackSender = $this->siteAdministratorSender($host);
-        if ($fallbackSender !== null) {
-            return [
-                'from' => $fallbackSender,
-                'reply_to' => $safeAdminEmail,
-            ];
-        }
-        return ['from' => null, 'reply_to' => $safeAdminEmail];
+        return ['from' => $safeAdminEmail, 'envelope' => $fallbackSender];
     }
 
     /** Select the first safe active site administrator mailbox for this host.
@@ -435,80 +428,74 @@ final class InviteMailer
         return $host;
     }
 
-    /** Build common MIME headers and include only validated optional addresses.
+    /** Build common MIME headers with the exact validated account From address.
      * @param string $boundary Random multipart message boundary.
      * @param string|null $sender Validated From address or null for PHP defaults.
-     * @param string|null $replyTo Validated administrator address or null to omit.
-     * @param string $adminName Authenticated inviter display name.
+     * @param string|null $displayName Authenticated inviter name, or null when unavailable.
      * @return string Safe MIME headers.
      */
     private function messageHeaders(
         string $boundary,
         ?string $sender,
-        ?string $replyTo,
-        string $adminName
+        ?string $displayName
     ): string
     {
-        $displayName = $sender !== null && $replyTo !== null
-            && strcasecmp($sender, $replyTo) !== 0
-            ? $this->encodedDisplayName($adminName) : null;
-        $from = $displayName === null
-            ? $sender
-            : $displayName . ' <' . $sender . '>';
-        $headers = $from === null ? '' : 'From: ' . $from . "\r\n";
-        if ($replyTo !== null) {
-            $headers .= 'Reply-To: ' . $replyTo . "\r\n";
+        $encodedName = $displayName === null
+            ? null : $this->encodedDisplayName($displayName);
+        $headers = '';
+        if ($sender !== null) {
+            if ($encodedName === null) {
+                $headers = 'From: ' . $sender . "\r\n";
+            } else {
+                $from = 'From:';
+                $lineLength = strlen($from);
+                foreach ($encodedName as $word) {
+                    if ($lineLength + 1 + strlen($word)
+                        <= self::FROM_ENCODED_LINE_LENGTH) {
+                        $from .= ' ' . $word;
+                        $lineLength += 1 + strlen($word);
+                    } else {
+                        $from .= "\r\n " . $word;
+                        $lineLength = 1 + strlen($word);
+                    }
+                }
+                $mailbox = ' <' . $sender . '>';
+                $from .= $lineLength + strlen($mailbox)
+                    <= self::FROM_ENCODED_LINE_LENGTH
+                    ? $mailbox : "\r\n" . $mailbox;
+                $headers = $from . "\r\n";
+            }
         }
         return $headers . "MIME-Version: 1.0\r\n"
             . 'Content-Type: multipart/alternative; boundary="' . $boundary . '"';
     }
 
-    /** Encode a sanitized UTF-8 display name as bounded RFC 2047 words.
+    /** Encode a safe profile name using bounded RFC 2047 UTF-8 words.
      * @param string $name Authenticated account display name.
-     * @return string|null Encoded words, or null when no safe name remains.
+     * @return list<string>|null Encoded words, or null when no safe name remains.
      */
-    private function encodedDisplayName(string $name): ?string
+    private function encodedDisplayName(string $name): ?array
     {
-        $name = preg_replace('/[\p{Cc}\p{Cf}]/u', '', $name);
+        $name = preg_replace('/\p{Cc}/u', '', $name);
         if (!is_string($name)) {
             return null;
         }
-        $name = preg_replace('/\s+/u', ' ', trim($name));
-        if (!is_string($name) || $name === '') {
+        if (preg_match('/\A[\s\p{Z}]*\z/u', $name) === 1) {
             return null;
         }
-        $suffix = ' (Dabing)';
         $characters = preg_split('//u', $name, -1, PREG_SPLIT_NO_EMPTY);
-        if (!is_array($characters)) {
-            return null;
-        }
-        $baseName = '';
-        foreach ($characters as $character) {
-            if (strlen($baseName) + strlen($character)
-                > self::MAX_DISPLAY_NAME_BYTES - strlen($suffix)) {
-                break;
-            }
-            $baseName .= $character;
-        }
-        $baseName = rtrim($baseName);
-        $characters = preg_split(
-            '//u', $baseName . $suffix, -1, PREG_SPLIT_NO_EMPTY
-        );
         if (!is_array($characters)) {
             return null;
         }
         $chunks = [];
         $chunk = '';
-        $chunkLength = 0;
         foreach ($characters as $character) {
-            $characterLength = strlen($character);
-            if ($chunkLength + $characterLength > self::DISPLAY_NAME_CHUNK_BYTES) {
+            if (strlen($chunk) + strlen($character)
+                > self::DISPLAY_NAME_CHUNK_BYTES) {
                 $chunks[] = $chunk;
                 $chunk = '';
-                $chunkLength = 0;
             }
             $chunk .= $character;
-            $chunkLength += $characterLength;
         }
         if ($chunk !== '') {
             $chunks[] = $chunk;
@@ -516,11 +503,11 @@ final class InviteMailer
         if ($chunks === []) {
             return null;
         }
-        return implode(' ', array_map(
+        return array_map(
             static fn (string $part): string => '=?UTF-8?B?'
                 . base64_encode($part) . '?=',
             $chunks
-        ));
+        );
     }
 
     /** Convert transport warnings into safe failures handled by invitation policy.

@@ -15,8 +15,9 @@ declare(strict_types=1);
 
 return [
     // This file is optional; without it PHP's configured mail transport is used.
-    // A valid explicit sender overrides the signed-in or site-administrator
-    // mailbox fallback selected for the public host.
+    // A valid explicit envelope sender overrides automatic envelope selection.
+    // A valid account email remains the visible From address; this value also
+    // supplies From only when a legacy account has an invalid email address.
     'from' => 'noreply@example.com',
 
     // Optional Windows-only local Mailpit relay; other platforms use PHP mail().
