@@ -31,7 +31,8 @@ const MAX_RECORDING_SECONDS = 180;
  * Value: 44100 samples per second.
  */
 const MP3_SAMPLE_RATE = 44100;
-const MP3_WORKER_PATH = './public/assets/mp3-worker.js';
+// This URL selects the encoder revision even if an older worker is cached.
+const MP3_WORKER_PATH = './public/assets/mp3-worker.js?v=0.6.0';
 let activeCaptureCard = null;
 let interruptedCaptureCard = null;
 let savedPageNeedsRefresh = false;
@@ -133,6 +134,18 @@ const METER_MIN_DBFS = -60;
  * Value: 1024 samples.
  */
 const METER_FFT_SIZE = 1024;
+
+/**
+ * Target microphone capture bitrate before the MP3 conversion.
+ * Type: number
+ * Units: bits per second
+ * Scope: one browser microphone take
+ * Consumers: MediaRecorder options
+ * Rationale: request a high-quality source for the final MP3 encode. The
+ * browser can adjust the bitrate to fit its supported recording format.
+ * Value: 320000
+ */
+const RECORDING_AUDIO_BITS_PER_SECOND = 320000;
 
 /**
  * MIME preference for browsers that expose a supported recorder format.
@@ -491,7 +504,7 @@ function startRecordingMeter(stream, live, meter, fill, levelText) {
 }
 
 /**
- * Encode mono 44.1 kHz samples with the local MP3 worker.
+ * Encode mono 44.1 kHz samples at 320 kb/s with the local MP3 worker.
  * @param {Int16Array} samples - Clamped, signed mono audio samples.
  * @returns {Promise<ArrayBuffer>} Encoded MP3 bytes or a conversion failure.
  */
@@ -533,7 +546,7 @@ function encodeMp3WithWorker(samples) {
 /**
  * Decode any supported source, downmix and resample it, then encode genuine MP3.
  * @param {Blob} source - Captured audio or a selected source audio file.
- * @returns {Promise<Blob>} A mono 44.1 kHz MP3 blob ready for upload.
+ * @returns {Promise<Blob>} A mono 44.1 kHz, 320 kb/s MP3 ready for upload.
  */
 async function convertToMp3(source) {
     const AudioContextType = window.AudioContext || window.webkitAudioContext;
@@ -695,7 +708,7 @@ async function uploadRecording(card, pending, status, button) {
 }
 
 /**
- * Bind one line's microphone and file-picker lifecycle.
+ * Bind one line's microphone capture at the requested bitrate and file uploads.
  * @param {HTMLElement} card - A script line element with recorder controls.
  * @returns {void} The line gains serialized capture, automatic upload and retry actions.
  */
@@ -790,9 +803,11 @@ function bindRecorder(card) {
             const supportedType = RECORDING_MIME_TYPES.find((type) =>
                 MediaRecorder.isTypeSupported(type)
             );
-            recorder = supportedType
-                ? new MediaRecorder(stream, { mimeType: supportedType })
-                : new MediaRecorder(stream);
+            recorder = new MediaRecorder(stream, {
+                // An empty MIME type lets the browser choose its native codec.
+                mimeType: supportedType ?? '',
+                audioBitsPerSecond: RECORDING_AUDIO_BITS_PER_SECOND
+            });
             chunks = [];
             recorder.addEventListener('dataavailable', (event) => {
                 if (event.data.size > 0) chunks.push(event.data);

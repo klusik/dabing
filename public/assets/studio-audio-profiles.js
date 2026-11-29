@@ -26,6 +26,7 @@ const MAX_BOOK_DOWNLOAD_BYTES = 256 * 1024 * 1024;
  * Rationale: Match the established upload encoder's 44.1 kHz mono format.
  */
 const MP3_SAMPLE_RATE = 44100;
+const MP3_WORKER_PATH = './public/assets/mp3-worker.js?v=0.6.0';
 /** Deduplicated processed playback URLs and their in-flight render promises.
  * @type {Map<string, {url:string, promise?:Promise<string>}>}
  */
@@ -49,12 +50,12 @@ function readProfiles() {
 
 /** Encode mono PCM samples as MP3 with the existing local worker.
  * @param {Int16Array} samples - Signed 16-bit mono samples at 44.1 kHz.
- * @returns {Promise<Blob>} MP3 data or a rejected conversion promise.
+ * @returns {Promise<Blob>} 320 kb/s MP3 data or a rejected conversion promise.
  */
 function encodeMp3(samples) {
     return new Promise((resolve, reject) => {
         let worker;
-        try { worker = new Worker('./public/assets/mp3-worker.js'); }
+        try { worker = new Worker(MP3_WORKER_PATH); }
         catch (error) { reject(new Error('MP3 enkodér není dostupný.')); return; }
         worker.onmessage = (event) => {
             worker.terminate();
