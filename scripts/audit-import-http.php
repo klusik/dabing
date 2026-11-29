@@ -319,6 +319,70 @@ function auditCsrf(string $html): string
     return $match[1];
 }
 
+/** Run the opt-in browser regression against the isolated authenticated project.
+ * @param string $baseUrl Public loopback URL ending in index.php.
+ * @param int $projectId Isolated project opened by the HTTP audit.
+ * @param string $email Generated administrator fixture address.
+ * @param string $password Generated administrator fixture password.
+ * @return void No value is returned.
+ */
+function auditInviteBrowser(
+    string $baseUrl,
+    int $projectId,
+    string $email,
+    string $password
+): void
+{
+    if (getenv('DABING_INVITE_BROWSER_AUDIT') !== '1') {
+        return;
+    }
+    $modulePath = getenv('DABING_PLAYWRIGHT_MODULE');
+    auditAssert(
+        is_string($modulePath) && $modulePath !== '',
+        'invite-browser-playwright-module'
+    );
+    $modulePath = (string) $modulePath;
+    auditAssert(is_dir($modulePath), 'invite-browser-playwright-module');
+    $script = dirname(__DIR__) . DIRECTORY_SEPARATOR
+        . 'scripts' . DIRECTORY_SEPARATOR . 'audit-invite-browser.js';
+    auditAssert(is_file($script), 'invite-browser-script');
+
+    $environment = array_replace(getenv(), [
+        'DABING_PLAYWRIGHT_MODULE' => $modulePath,
+        'DABING_INVITE_BROWSER_EMAIL' => $email,
+        'DABING_INVITE_BROWSER_PASSWORD' => $password,
+    ]);
+    $command = [
+        'node', $script, $baseUrl, (string) $projectId,
+    ];
+    $GLOBALS['dabingHttpAuditStage'] = 'invite-browser';
+    $process = proc_open(
+        $command,
+        [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['redirect', 1],
+        ],
+        $pipes,
+        dirname(__DIR__),
+        $environment
+    );
+    auditAssert(is_resource($process), 'invite-browser-start');
+    fclose($pipes[0]);
+    $output = stream_get_contents($pipes[1]);
+    fclose($pipes[1]);
+    $status = proc_close($process);
+    if (is_string($output) && $output !== '') {
+        fwrite(STDOUT, $output);
+    }
+    auditAssert($status === 0, 'invite-browser-result');
+    fwrite(
+        STDOUT,
+        "PASS invitation browser regression: Odeslat used the expected fetch "
+            . "POST URL; request was intercepted before mail delivery.\n"
+    );
+}
+
 /** Build a deterministic synthetic V2 import with cross-chapter numbering.
  * @param int $count Number of script lines, from 1 through 9999.
  * @param string $title Unique fixture project title.
@@ -364,6 +428,10 @@ function auditPayload(
 
 $host = getenv('DABING_DB_HOST');
 if (!is_string($host) || $host === '') {
+    if (getenv('DABING_INVITE_BROWSER_AUDIT') === '1') {
+        fwrite(STDERR, "FAIL invitation browser regression requires DABING_DB_HOST.\n");
+        exit(1);
+    }
     fwrite(STDOUT, "SKIP HTTP/MariaDB import integration: DABING_DB_HOST is unset.\n");
     exit(0);
 }
@@ -637,6 +705,7 @@ try {
     auditAssert((int) $persistedProject->fetchColumn() === 1, 'postcommit-project-remains-persisted');
     $projectPage = auditHttp($adminHttp, $baseUrl . '?route=project&id=' . $projectId);
     auditAssert($projectPage['status'] === 200, 'postcommit-project-opens-after-config-restore');
+    auditInviteBrowser($baseUrl, $projectId, $emailAdmin, $password);
     $dbCount = $database->prepare(
         'SELECT COUNT(*) FROM dabing_project_chapters c JOIN dabing_script_lines l ON l.chapter_id=c.id WHERE c.project_id=?'
     );
