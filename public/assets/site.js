@@ -2337,6 +2337,8 @@ function bindProjectLive(root) {
         const submittedCharacter = characterSelect?.value ?? '';
         const submittedUserId = userSelect?.value ?? '';
         const payload = new FormData(form);
+        // A hidden input named "action" shadows HTMLFormElement.action.
+        const requestUrl = form.getAttribute('action') || document.URL;
         form.dataset.pending = 'true';
         if (isInviteForm && inviteStatus) {
             inviteStatus.classList.remove('is-error');
@@ -2365,7 +2367,7 @@ function bindProjectLive(root) {
         };
         let result = null;
         try {
-            const response = await fetch(form.action, {
+            const response = await fetch(requestUrl, {
                 method: 'POST',
                 body: payload,
                 headers: { Accept: 'application/json' },
