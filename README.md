@@ -374,3 +374,8 @@ do `develop` squashem. Návazná stabilní verze je samostatný krok.
 Pravidla pro kód a ověření jsou v [AGENTS.md](AGENTS.md). Pro základní kontroly
 v GitHub Actions slouží workflow Basic, jehož příkazy spravuje
 `scripts/audit.php`.
+
+The PHP 8.3 BASIC job sets `DABING_INVITE_BROWSER_AUDIT=1` to sign in, click
+**Odeslat**, and verify the invitation form's fetch POST URL. The test intercepts
+that request before mail delivery. It installs pinned `playwright-core` in the
+runner's temporary directory and uses the runner's Chrome installation.

@@ -60,5 +60,18 @@ jobs:
           php --version
           node --version
           php -r "exit(extension_loaded('pdo_mysql') ? 0 : 1);"
-      - name: Run BASIC audit
+      - name: Install browser audit runtime
+        if: matrix.php == '8.3'
+        run: >-
+          npm install --prefix "$RUNNER_TEMP/dabing-browser"
+          --ignore-scripts --no-audit --no-fund --package-lock=false
+          playwright-core@1.65.0
+      - name: Run BASIC audit (PHP 8.1)
+        if: matrix.php == '8.1'
+        run: php scripts/audit.php
+      - name: Run BASIC audit with invite browser regression (PHP 8.3)
+        if: matrix.php == '8.3'
+        env:
+          DABING_INVITE_BROWSER_AUDIT: '1'
+          DABING_PLAYWRIGHT_MODULE: ${{ runner.temp }}/dabing-browser/node_modules/playwright-core
         run: php scripts/audit.php
