@@ -29,9 +29,15 @@ final class EmailInviteController
     /** Send an owner-authorized invitation without exposing its code.
      * @param int $ownerId Authenticated owner identifier.
      * @param string $adminEmail Email from the refreshed authenticated account.
+     * @param string $adminName Optional refreshed account display name.
+     *   Defaults to empty for backward compatibility.
      * @return void No return value.
      */
-    public function send(int $ownerId, string $adminEmail): void
+    public function send(
+        int $ownerId,
+        string $adminEmail,
+        string $adminName = ''
+    ): void
     {
         if (Http::method() !== 'POST') {
             throw new HttpError(405, 'Metoda není povolena.');
@@ -50,7 +56,7 @@ final class EmailInviteController
                 $this->service->cancel($projectId, $ownerId, $inviteId);
             } elseif ($action === 'resend' && $inviteId !== null) {
                 $this->service->resend(
-                    $projectId, $ownerId, $inviteId, $adminEmail
+                    $projectId, $ownerId, $inviteId, $adminEmail, $adminName
                 );
             } elseif ($action === 'send') {
                 $roles = $_POST['roles'] ?? [];
@@ -76,7 +82,8 @@ final class EmailInviteController
                         $ownerId,
                         $recipientUserId,
                         $roles,
-                        $adminEmail
+                        $adminEmail,
+                        $adminName
                     );
                     $successMessage = $grant['roles'] === []
                         ? 'Vybrané postavy již účtu patřily; e-mail nebyl odeslán.'
@@ -87,7 +94,8 @@ final class EmailInviteController
                         $ownerId,
                         Http::post('email'),
                         $roles,
-                        $adminEmail
+                        $adminEmail,
+                        $adminName
                     );
                     $successMessage = 'Pozvánka byla předána k odeslání.';
                 }

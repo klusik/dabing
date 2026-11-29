@@ -96,6 +96,21 @@ final class AccountModel
         ];
     }
 
+    /** List emails for enabled global administrators in stable account order.
+     * @return list<string> Email addresses of active administrators.
+     */
+    public function activeAdministratorEmails(): array
+    {
+        $statement = $this->database->query(
+            'SELECT email FROM dabing_users '
+            . 'WHERE is_active = 1 AND is_admin = 1 ORDER BY id'
+        );
+        return array_map(
+            static fn (mixed $email): string => (string) $email,
+            $statement->fetchAll(PDO::FETCH_COLUMN)
+        );
+    }
+
     /** Replace an account password only when its previous hash still matches.
      * @param int $id Account primary key.
      * @param string $expectedHash Previously observed password hash.

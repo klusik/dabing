@@ -170,6 +170,13 @@ function auditMailTransport(): void
         }
         $sender = 'admin+tag@example.test';
         $externalAdmin = 'manager+reply@external.test';
+        $fallbackSender = 'site-admin@books.example.test';
+        $adminDisplayName = 'Ředitel Černý (Dabing)';
+        $encodedAdminDisplayName = '=?UTF-8?B?'
+            . base64_encode($adminDisplayName) . '?= <' . $fallbackSender . '>';
+        $configuredAdminName = 'Správce Novák (Dabing)';
+        $encodedConfiguredAdminName = '=?UTF-8?B?'
+            . base64_encode($configuredAdminName) . '?= <' . $configuredFrom . '>';
         $childCode = 'require ' . var_export($root . '/app/FormError.php', true) . ';'
             . 'require ' . var_export($root . '/app/Http.php', true) . ';'
             . 'require ' . var_export($root . '/app/services/InviteMailer.php', true) . ';'
@@ -189,9 +196,17 @@ function auditMailTransport(): void
             . 'if (!$mailer->sendInvite("external@dabing.test",'
             . '"11223344556677889900aabbccddeeff", [],'
             . '"28. 11. 2026 12:00 Europe/Prague", $externalAdmin)) { exit(24); }'
+            . '$fallbackMailer = new \\Dabing\\InviteMailer($defaultStorage,'
+            . 'static fn (): array => ["wrong@other.test", '
+            . '"site-admin@books.example.test"]);'
+            . 'if (!$fallbackMailer->sendInvite("fallback@dabing.test",'
+            . '"00112233445566778899aabbccddeeff", [],'
+            . '"28. 11. 2026 12:00 Europe/Prague", $externalAdmin, '
+            . '"Ředitel Černý")) { exit(27); }'
             . '$configuredMailer = new \\Dabing\\InviteMailer($configuredStorage);'
             . 'if (!$configuredMailer->sendRoleAssignmentNotice("configured@dabing.test",'
-            . '74, "Configured book", ["Pilot"], $externalAdmin)) { exit(25); }'
+            . '74, "Configured book", ["Pilot"], $externalAdmin, '
+            . '"Správce Novák")) { exit(25); }'
             . '$invalidAdmin = "admin" . chr(10) . "@books.example.test";'
             . 'if (!$mailer->sendInvite("invalid-admin@dabing.test",'
             . '"ffeeddccbbaa00998877665544332211", [],'
@@ -224,8 +239,8 @@ function auditMailTransport(): void
             $matches,
             PREG_SET_ORDER
         );
-        if ($matchCount !== 5) {
-            throw new RuntimeException('Native mail capture did not contain five messages.');
+        if ($matchCount !== 6) {
+            throw new RuntimeException('Native mail capture did not contain six messages.');
         }
         $stage = 'validate sender and message assertions';
         $headersByMessage = [];
@@ -253,31 +268,37 @@ function auditMailTransport(): void
         $displayMailbox = static function (?string $mailbox) use (
             $sender,
             $externalAdmin,
-            $configuredFrom
+            $configuredFrom,
+            $fallbackSender
         ): string {
             if ($mailbox === null) {
                 return '<absent>';
             }
             return in_array(
                 $mailbox,
-                [$sender, $externalAdmin, $configuredFrom],
+                [$sender, $externalAdmin, $configuredFrom, $fallbackSender],
                 true
             ) ? $mailbox : '<other>';
         };
         $displayArguments = static function (array $arguments) use (
             $sender,
             $externalAdmin,
-            $configuredFrom
+            $configuredFrom,
+            $fallbackSender
         ): string {
             $safeArguments = array_map(
                 static function (string $argument) use (
                     $sender,
                     $externalAdmin,
-                    $configuredFrom
+                    $configuredFrom,
+                    $fallbackSender
                 ): string {
                     return in_array(
                         $argument,
-                        ['-t', '-i', '-f', $sender, $externalAdmin, $configuredFrom],
+                        [
+                            '-t', '-i', '-f', $sender, $externalAdmin,
+                            $configuredFrom, $fallbackSender,
+                        ],
                         true
                     ) ? $argument : '<other>';
                 },
@@ -289,12 +310,14 @@ function auditMailTransport(): void
             $sender,
             $sender,
             null,
-            $configuredFrom,
+            $encodedAdminDisplayName,
+            $encodedConfiguredAdminName,
             null,
         ];
         $expectedReplyTo = [
             null,
             null,
+            $externalAdmin,
             $externalAdmin,
             $externalAdmin,
             null,
@@ -303,6 +326,7 @@ function auditMailTransport(): void
             $sender,
             $sender,
             null,
+            $fallbackSender,
             $configuredFrom,
             null,
         ];
@@ -347,6 +371,7 @@ function auditMailTransport(): void
                     'invite@dabing.test',
                     'voice@dabing.test',
                     'external@dabing.test',
+                    'fallback@dabing.test',
                     'configured@dabing.test',
                     'invalid-admin@dabing.test',
                 ][$index]) {
@@ -358,6 +383,7 @@ function auditMailTransport(): void
         $expectedContent = [
             ['route=email-join', '0123456789abcdef0123456789abcdef'],
             ['route=project&id=73', 'Rook', 'Guard'],
+            ['route=email-join'],
             ['route=email-join'],
             ['route=project&id=74', 'Pilot'],
             [],
