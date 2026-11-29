@@ -297,6 +297,13 @@ V Laragonu lze použít Mailpit. Pokud máte `storage/mail.php`, volitelné klí
 návratový kód. Výchozí místní Mailpit přijímá poštu na portu 1025 a zobrazuje
 ji na portu 8025.
 
+### Delivery troubleshooting
+
+The PHP error log records each mail result as an `email_invite.accepted` or
+`email_invite.failed` event. Match the reference shown on a failure to the log
+`request_id`. The `diagnostic_id` identifies the failed step. An accepted event
+means the configured mail transport accepted the message for delivery.
+
 ## Aktualizace
 
 Hlavní správce otevře ikonu **Aktualizace** v horní liště. Stránka zobrazí nainstalovanou

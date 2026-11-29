@@ -90,7 +90,6 @@ if ($filter === 'characters') {
                 <div class="popover invite-popover" id="invite-panel" data-panel hidden>
                     <h2>Pozvat spolupracovníka</h2>
                     <?php require __DIR__ . '/project-invitations.php'; ?>
-                    <p class="project-action-status" data-panel-status aria-live="polite"></p>
                 </div>
             </div>
             <div class="anchored-control">

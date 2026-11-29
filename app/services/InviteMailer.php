@@ -51,7 +51,10 @@ final class InviteMailer
     {
         if (filter_var($recipient, FILTER_VALIDATE_EMAIL) === false
             || preg_match('/\A[a-f0-9]{32}\z/D', $code) !== 1) {
-            throw new FormError('E-mailovou pozvánku nelze odeslat.');
+            throw new FormError(
+                'Pozvánku nelze připravit. Zkontrolujte údaje pozvánky.',
+                'invite.mail.input'
+            );
         }
         $config = $this->mailConfig();
         $baseUrl = $this->requestPublicBase();
@@ -109,7 +112,10 @@ final class InviteMailer
     ): bool {
         if (filter_var($recipient, FILTER_VALIDATE_EMAIL) === false
             || $projectId < 1 || $roles === []) {
-            throw new FormError('Informační e-mail o přiřazení nelze odeslat.');
+            throw new FormError(
+                'Informační e-mail nelze připravit.',
+                'invite.mail.input'
+            );
         }
         $config = $this->mailConfig();
         $baseUrl = $this->requestPublicBase();
@@ -437,24 +443,24 @@ final class InviteMailer
             || preg_match('/\A[A-Za-z0-9.\-\[\]:]+\z/D', $host) !== 1
             || !str_starts_with($uri, '/') || str_starts_with($uri, '//')
             || preg_match('/[\x00-\x20\\\\]/', $uri) === 1) {
-            throw new FormError('Veřejná adresa pozvánky není platná.');
+            throw new FormError('Veřejná adresa pozvánky není platná.', 'invite.mail.url');
         }
         $scheme = (($_SERVER['HTTPS'] ?? '') !== ''
             && strtolower((string) $_SERVER['HTTPS']) !== 'off') ? 'https' : 'http';
         $candidate = Http::normalizePublicBaseUrl($scheme . '://' . $host);
         if ($candidate === null) {
-            throw new FormError('Veřejná adresa pozvánky není platná.');
+            throw new FormError('Veřejná adresa pozvánky není platná.', 'invite.mail.url');
         }
         $path = parse_url($uri, PHP_URL_PATH);
         if (!is_string($path) || $path === '' || str_contains(rawurldecode($path), '/subdom/')) {
-            throw new FormError('Veřejná cesta pozvánky není platná.');
+            throw new FormError('Veřejná cesta pozvánky není platná.', 'invite.mail.url');
         }
         if (str_ends_with(strtolower($path), '/index.php')) {
             $path = substr($path, 0, -strlen('/index.php'));
         }
         $base = Http::normalizePublicBaseUrl($candidate . $path);
         if ($base === null) {
-            throw new FormError('Veřejná cesta pozvánky není platná.');
+            throw new FormError('Veřejná cesta pozvánky není platná.', 'invite.mail.url');
         }
         $origin = $_SERVER['HTTP_ORIGIN'] ?? null;
         if (is_string($origin) && $origin !== '' && strtolower($origin) !== 'null') {
@@ -468,7 +474,7 @@ final class InviteMailer
                 || strtolower((string) $baseParts['scheme']) !== strtolower((string) $originParts['scheme'])
                 || strtolower((string) $baseParts['host']) !== strtolower((string) $originParts['host'])
                 || ($baseParts['port'] ?? null) !== ($originParts['port'] ?? null)) {
-                throw new FormError('Veřejná adresa pozvánky není platná.');
+                throw new FormError('Veřejná adresa pozvánky není platná.', 'invite.mail.url');
             }
         }
         return $base;
@@ -482,44 +488,44 @@ final class InviteMailer
     {
         if (!file_exists($this->configPath)) {
             if (is_link($this->configPath)) {
-                throw new FormError('Poštovní nastavení není platné.');
+                throw new FormError('Poštovní nastavení není platné.', 'invite.mail.config');
             }
             // PHP/server transport is canonical when no explicit override exists.
             return ['from' => null, 'smtp_host' => null, 'smtp_port' => null];
         }
         if (!is_file($this->configPath)) {
-            throw new FormError('Poštovní nastavení není platné.');
+            throw new FormError('Poštovní nastavení není platné.', 'invite.mail.config');
         }
         try {
             $config = require $this->configPath;
         } catch (Throwable) {
-            throw new FormError('Poštovní nastavení není platné.');
+            throw new FormError('Poštovní nastavení není platné.', 'invite.mail.config');
         }
         if (!is_array($config)) {
-            throw new FormError('Poštovní nastavení není platné.');
+            throw new FormError('Poštovní nastavení není platné.', 'invite.mail.config');
         }
         $from = isset($config['from']) && is_string($config['from'])
             ? trim($config['from']) : '';
         if (filter_var($from, FILTER_VALIDATE_EMAIL) === false
             || preg_match('/\A[A-Za-z0-9.!#$%&\'*+\/=?^_`{|}~-]+@[A-Za-z0-9.-]+\z/D', str_replace(' ', '', $from)) !== 1) {
-            throw new FormError('Nastavte bezpečnou odesílací e-mailovou adresu.');
+            throw new FormError('Nastavte bezpečnou odesílací e-mailovou adresu.', 'invite.mail.sender');
         }
         $smtpHost = $config['smtp_host'] ?? null;
         $smtpPortValue = $config['smtp_port'] ?? null;
         if (($smtpHost === null) !== ($smtpPortValue === null)) {
-            throw new FormError('Vyplňte oba údaje místního SMTP serveru.');
+            throw new FormError('Vyplňte oba údaje místního SMTP serveru.', 'invite.mail.config');
         }
         $smtpPort = null;
         if ($smtpHost !== null) {
             if (!is_string($smtpHost)
                 || preg_match('/\A[A-Za-z0-9.:-]{1,253}\z/', $smtpHost) !== 1) {
-                throw new FormError('Nastavení místního SMTP serveru není platné.');
+                throw new FormError('Nastavení místního SMTP serveru není platné.', 'invite.mail.config');
             }
             $smtpPort = filter_var($smtpPortValue, FILTER_VALIDATE_INT, [
                 'options' => ['min_range' => 1, 'max_range' => 65535],
             ]);
             if ($smtpPort === false) {
-                throw new FormError('Port místního SMTP serveru není platný.');
+                throw new FormError('Port místního SMTP serveru není platný.', 'invite.mail.config');
             }
         }
         return ['from' => $from, 'smtp_host' => $smtpHost, 'smtp_port' => $smtpPort];
