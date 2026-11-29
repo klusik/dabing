@@ -98,6 +98,17 @@ ORDER BY p.id;
   požadavek maximálně přibližně 72 MiB. Obsluha požadavku v PHP trvala
   přibližně 0,34 s, celý místní přenos přibližně 3 s. Jeden bajt nad stropem
   vrátil 413.
+- Další HTTP zkoušky ověřily překročení limitu POST, `upload_max_filesize`
+  a limitu formuláře samostatně. Při 0 v obou direktivách platil aplikační
+  strop. Rezerva 1 MiB snížila oba režimy na nulu při POST limitu 1 MiB.
+  S `file_uploads=0` zůstal dostupný vložený JSON. Při zapnutém výpisu
+  chyb PHP odeslalo varování ještě před aplikací. Po vypnutí výpisu host
+  umožnil zobrazit aplikační HTTP 413.
+- Částečný multipart upload vrátil HTTP 422 s popisem chyby přenosu.
+  Vynucené chyby při zápisu knihy, kapitoly a repliky skončily rollbackem.
+  Při simulovaném výpadku databáze po přesměrování se vykreslila jediná
+  stránka s potvrzením uložení a referenčním kódem. Po obnovení databáze
+  šla tatáž kniha otevřít.
 - BASIC zkouší nativní validátor, skutečné HTTP požadavky, rollback,
   oprávnění, stejnojmenné knihy, smazání značkou a opakovatelnost migrací.
   Zkoušky ověřují oprávnění k MP3, výběr pokusů, obsah ZIP, prioritu
@@ -138,3 +149,6 @@ uvedené zvlášť. [Úplné znění kopírovaných pokynů](../app/views/projec
 Produkční nastavení PHP, webového serveru a databáze určuje skutečné limity
 na konkrétním hostingu. Zkouška probíhala v dočasných lokálních instalacích
 a s přenositelnými syntetickými scénáři v CI.
+
+Přímé vyvolání ztráty dočasného úložiště, chyby jeho zápisu a zastavení
+uploadu PHP rozšířením zůstává k ověření v řízeném PHP prostředí.

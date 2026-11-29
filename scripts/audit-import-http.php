@@ -116,13 +116,14 @@ function auditRemoveFixtureFile(string $path, string $stage): void
 /** Send one request through a reusable cookie-enabled cURL session.
  * @param CurlHandle $handle Authenticated or anonymous HTTP session.
  * @param string $url Absolute loopback URL.
- * @param array<string,mixed>|null $post POST fields or null for GET.
+ * @param array<string,mixed>|string|null $post Form fields, raw body, or null for GET.
+ * @param list<string> $headers Optional HTTP request headers.
  * @return array{status:int,body:string,location:string} Response metadata.
  */
 function auditHttp(
     CurlHandle $handle,
     string $url,
-    ?array $post = null,
+    array|string|null $post = null,
     array $headers = []
 ): array
 {
@@ -550,6 +551,23 @@ try {
     $adminPage = auditHttp($adminHttp, $baseUrl . '?route=projects');
     auditAssert($adminPage['status'] === 200, 'admin-project-list');
     $csrf = auditCsrf($adminPage['body']);
+    // Omit the closing delimiter to exercise PHP's real UPLOAD_ERR_PARTIAL.
+    $boundary = 'DabingAuditPartial' . $suffix;
+    $partialBody = "--$boundary\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n"
+        . "$csrf\r\n--$boundary\r\nContent-Disposition: form-data; "
+        . "name=\"script_file\"; filename=\"partial.json\"\r\n"
+        . "Content-Type: application/json\r\n\r\n{}";
+    $partiallyUploaded = auditHttp(
+        $adminHttp,
+        $baseUrl . '?route=projects',
+        $partialBody,
+        ['Content-Type: multipart/form-data; boundary=' . $boundary]
+    );
+    auditAssert(
+        $partiallyUploaded['status'] === 422
+            && str_contains($partiallyUploaded['body'], 'data-diagnostic="import.upload.partial"'),
+        'partial-upload-diagnostic'
+    );
     $upload = new CURLFile($file, 'application/json', 'Příběh 193 replik.json');
     $created = auditHttp($adminHttp, $baseUrl . '?route=projects', [
         'csrf' => $csrf,
@@ -561,6 +579,64 @@ try {
     $projectId = (int) ($redirectQuery['id'] ?? 0);
     auditAssert($projectId > 0 && ($redirectQuery['route'] ?? '') === 'project', 'upload-redirect');
     $projectIds[] = $projectId;
+    $runtimeConfigPath = $storage . DIRECTORY_SEPARATOR . 'config.php';
+    $originalRuntimeConfig = file_get_contents($runtimeConfigPath);
+    auditAssert(is_string($originalRuntimeConfig), 'postcommit-read-runtime-config');
+    $unavailableConfig = $config;
+    $unavailableConfig['runtime']['password'] = 'invalid-postcommit-' . bin2hex(random_bytes(12));
+    $openedDuringFailure = null;
+    try {
+        $written = file_put_contents(
+            $runtimeConfigPath,
+            "<?php\ndeclare(strict_types=1);\nreturn "
+                . var_export($unavailableConfig, true) . ";\n",
+            LOCK_EX
+        );
+        auditAssert(is_int($written) && chmod($runtimeConfigPath, 0600), 'postcommit-break-runtime-config');
+        $openedDuringFailure = auditHttp(
+            $adminHttp,
+            $baseUrl . '?route=project&id=' . $projectId
+        );
+    } finally {
+        $restored = file_put_contents(
+            $runtimeConfigPath,
+            $originalRuntimeConfig,
+            LOCK_EX
+        );
+        if (!is_int($restored) || !chmod($runtimeConfigPath, 0600)
+            || file_get_contents($runtimeConfigPath) !== $originalRuntimeConfig) {
+            throw new RuntimeException('Could not restore isolated HTTP runtime configuration.');
+        }
+    }
+    auditAssert(is_array($openedDuringFailure), 'postcommit-failure-response-present');
+    auditAssert($openedDuringFailure['status'] === 503, 'postcommit-open-failure-status');
+    auditAssert(
+        str_contains(
+            $openedDuringFailure['body'],
+            'Kniha byla uložena, ale její otevření se nepodařilo.'
+        ),
+        'postcommit-open-failure-message'
+    );
+    $doctypeCount = preg_match_all('/<!doctype\s+html\b/i', $openedDuringFailure['body']);
+    auditAssert($doctypeCount === 1, 'postcommit-doctype-count-' . (string) $doctypeCount);
+    auditAssert(
+        preg_match_all('/<main\b/i', $openedDuringFailure['body']) === 1,
+        'postcommit-error-renders-one-main'
+    );
+    auditAssert(
+        !str_contains($openedDuringFailure['body'], $databasePassword)
+            && !str_contains($openedDuringFailure['body'], $databaseName)
+            && !str_contains($openedDuringFailure['body'], 'SQLSTATE')
+            && !str_contains($openedDuringFailure['body'], 'Access denied'),
+        'postcommit-error-hides-database-details'
+    );
+    $persistedProject = $database->prepare(
+        'SELECT COUNT(*) FROM dabing_projects WHERE id=? AND title=?'
+    );
+    $persistedProject->execute([$projectId, $fileTitle]);
+    auditAssert((int) $persistedProject->fetchColumn() === 1, 'postcommit-project-remains-persisted');
+    $projectPage = auditHttp($adminHttp, $baseUrl . '?route=project&id=' . $projectId);
+    auditAssert($projectPage['status'] === 200, 'postcommit-project-opens-after-config-restore');
     $dbCount = $database->prepare(
         'SELECT COUNT(*) FROM dabing_project_chapters c JOIN dabing_script_lines l ON l.chapter_id=c.id WHERE c.project_id=?'
     );
@@ -582,8 +658,6 @@ try {
     );
     $roleCount->execute([$projectId]);
     auditAssert((int) $roleCount->fetchColumn() === 8, 'database-eight-roles');
-    $projectPage = auditHttp($adminHttp, $baseUrl . '?route=project&id=' . $projectId);
-    auditAssert($projectPage['status'] === 200, 'admin-opens-import');
     auditAssert(str_contains($projectPage['body'], 'Český text 😀'), 'unicode-long-line');
     auditAssert(str_contains($projectPage['body'], 'Replika 193'), 'last-line-present');
 

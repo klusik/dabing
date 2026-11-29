@@ -35,6 +35,9 @@ pro běžnou navigaci nevyžaduje.
 Import scénáře má strop 20 MB (20 000 000 bajtů). Při nahrávání souboru
 aplikace zohlední také `upload_max_filesize` a `post_max_size` s rezervou
 pro formulář. U výběru souboru se zobrazí výsledný limit pro daný web.
+V nastavení PHP hostingu použijte `display_errors=Off`. PHP zpracuje
+překročení velikosti POST před spuštěním aplikace. Pokud v této fázi
+vypíše varování do odpovědi, aplikace už nemusí správně odeslat HTTP 413.
 
 ### Aktualizace z verze 0.1.1
 

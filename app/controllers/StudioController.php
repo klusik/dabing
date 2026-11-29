@@ -421,6 +421,10 @@ final class StudioController
         }
         $view['export_url'] = Http::url('export-book', ['id' => $projectId]);
         Http::render('project', $view['project']['title'], $view, $this->user);
+        if (session_status() === PHP_SESSION_ACTIVE
+            && ($_SESSION['committed_import_project_id'] ?? null) === $projectId) {
+            unset($_SESSION['committed_import_project_id']);
+        }
     }
 
     /**

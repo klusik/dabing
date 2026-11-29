@@ -241,30 +241,35 @@ try {
 } catch (HttpError $error) {
     $committedImportId = $_SESSION['committed_import_project_id'] ?? null;
     $openingCommittedImport = $route === 'project'
+        && $method === 'GET'
+        && Http::query('view') !== 'revision'
         && is_int($committedImportId)
         && $committedImportId === Http::queryId('id');
-    if ($openingCommittedImport) {
-        unset($_SESSION['committed_import_project_id']);
-        if ($error->status() >= 500) {
-            $requestId = Http::requestId();
-            error_log(json_encode([
-                'event' => 'dabing.request.failed',
-                'stage' => 'project_open_after_import',
-                'request_id' => $requestId,
+    if ($openingCommittedImport && $error->status() >= 500) {
+        $requestId = Http::requestId();
+        error_log(json_encode([
+            'event' => 'dabing.request.failed',
+            'stage' => 'project_open_after_import',
+            'request_id' => $requestId,
+            'diagnostic_id' => 'import.open.failed',
+            'chapters' => null,
+            'lines' => null,
+            'sqlstate' => null,
+        ], JSON_UNESCAPED_SLASHES));
+        $message = 'Kniha byla uložena, ale její otevření se nepodařilo. '
+            . 'Obnovte stránku. Referenční kód: ' . $requestId;
+        if ($jsonResponse) {
+            Http::json([
+                'ok' => false,
+                'message' => $message,
                 'diagnostic_id' => 'import.open.failed',
-                'chapters' => null,
-                'lines' => null,
-                'sqlstate' => null,
-            ], JSON_UNESCAPED_SLASHES));
-            $message = 'Kniha byla uložena, ale její otevření se nepodařilo. '
-                . 'Obnovte stránku. Referenční kód: ' . $requestId;
-            if ($jsonResponse) {
-                Http::json(['ok' => false, 'message' => $message], $error->status());
-            }
-            Http::render('error', 'Chyba', [
-                'status' => $error->status(), 'message' => $message,
-            ], isset($user) && is_array($user) ? $user : null, $error->status());
+            ], $error->status());
         }
+        Http::render('error', 'Chyba', [
+            'status' => $error->status(),
+            'message' => $message,
+        ], isset($user) && is_array($user) ? $user : null, $error->status());
+        exit;
     }
     if ($route === 'upload') {
         Http::json(['ok' => false, 'message' => $error->getMessage()], $error->status());
@@ -279,6 +284,7 @@ try {
     $committedImportId = $_SESSION['committed_import_project_id'] ?? null;
     $openingCommittedImport = $route === 'project'
         && $method === 'GET'
+        && Http::query('view') !== 'revision'
         && is_int($committedImportId)
         && $committedImportId === Http::queryId('id');
     $importPost = $route === 'projects' && $method === 'POST';
@@ -300,15 +306,12 @@ try {
         Http::render('error', 'Chyba', [
             'status' => 500, 'message' => 'Požadavek se nepodařilo zpracovat.',
         ], isset($user) && is_array($user) ? $user : null, 500);
+        exit;
     }
 
     $requestId = Http::requestId();
     $diagnosticId = 'request.unexpected';
     $sqlState = null;
-    if ($openingCommittedImport) {
-        unset($_SESSION['committed_import_project_id']);
-        $diagnosticId = 'import.open.failed';
-    }
     if ($error instanceof Dabing\ImportPersistenceException) {
         $diagnosticId = $error->stage === 'commit'
             ? 'import.commit.outcome_unknown' : 'import.database.failure';
@@ -323,6 +326,9 @@ try {
         $sqlState = is_array($error->errorInfo ?? null)
             ? ($error->errorInfo[0] ?? null) : $error->getCode();
     }
+    if ($openingCommittedImport) {
+        $diagnosticId = 'import.open.failed';
+    }
     error_log(json_encode([
         'event' => 'dabing.request.failed',
         'stage' => $error instanceof Dabing\ImportPersistenceException
@@ -336,10 +342,12 @@ try {
             ? $error->lines : null,
         'sqlstate' => is_string($sqlState) ? $sqlState : null,
     ], JSON_UNESCAPED_SLASHES));
-    $status = in_array($diagnosticId, [
-        'database.failure', 'import.database.failure',
-        'import.commit.outcome_unknown',
-    ], true) ? 503 : 500;
+    $status = $openingCommittedImport
+        ? 500
+        : (in_array($diagnosticId, [
+            'database.failure', 'import.database.failure',
+            'import.commit.outcome_unknown',
+        ], true) ? 503 : 500);
     $message = $openingCommittedImport
         ? 'Kniha byla uložena, ale její otevření se nepodařilo. '
             . 'Obnovte stránku. Referenční kód: ' . $requestId
@@ -351,8 +359,16 @@ try {
                     . 'Referenční kód: ' . $requestId
                 : 'Požadavek se nepodařilo zpracovat. Referenční kód: '
                     . $requestId));
+    if ($jsonResponse) {
+        Http::json([
+            'ok' => false,
+            'message' => $message,
+            'diagnostic_id' => $diagnosticId,
+        ], $status);
+    }
     Http::render('error', 'Chyba', [
         'status' => $status,
         'message' => $message,
+        'diagnostic_id' => $diagnosticId,
     ], isset($user) && is_array($user) ? $user : null, $status);
 }
