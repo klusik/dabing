@@ -15,7 +15,8 @@ declare(strict_types=1);
 
 return [
     // This file is optional; without it PHP's configured mail transport is used.
-    // Set an explicit sender to override automatic sender selection.
+    // A valid explicit sender overrides the signed-in or site-administrator
+    // mailbox fallback selected for the public host.
     'from' => 'noreply@example.com',
 
     // Optional Windows-only local Mailpit relay; other platforms use PHP mail().

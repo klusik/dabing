@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Dabing;
 
+use Closure;
 use Throwable;
 
 /**
@@ -20,16 +21,36 @@ use Throwable;
 /** Sends mail only for an explicit invitation or role assignment action. */
 final class InviteMailer
 {
+    /** @var int Encoded-word payload limit; Units: bytes; Scope: mail headers;
+     * Consumers: encodedDisplayName(); Rationale: 45 UTF-8 bytes encode to
+     * at most 60 base64 characters, keeping RFC 2047 words below 75 chars.
+     */
+    private const DISPLAY_NAME_CHUNK_BYTES = 45;
+
+    /** @var int Display-name cap; Units: bytes; Scope: one From header;
+     * Consumers: encodedDisplayName(); Rationale: limits encoded header size
+     * while retaining useful names. Value: 180 UTF-8 bytes including suffix.
+     */
+    private const MAX_DISPLAY_NAME_BYTES = 180;
+
     private readonly string $configPath;
+    private readonly ?Closure $siteAdministratorEmails;
 
     /** Use the ignored mail configuration under protected storage.
      * @param string $storageDirectory Absolute private storage directory.
+     * @param (Closure():list<string>)|null $siteAdministratorEmails Optional
+     *   lazy provider of active site-administrator emails ordered by id;
+     *   defaults to null.
      * @return void No return value.
      */
-    public function __construct(string $storageDirectory)
+    public function __construct(
+        string $storageDirectory,
+        ?Closure $siteAdministratorEmails = null
+    )
     {
         $this->configPath = rtrim($storageDirectory, DIRECTORY_SEPARATOR)
             . DIRECTORY_SEPARATOR . 'mail.php';
+        $this->siteAdministratorEmails = $siteAdministratorEmails;
     }
 
     /** Send a recipient link with a Czech plain-text and HTML message.
@@ -38,6 +59,8 @@ final class InviteMailer
      * @param list<string> $roles Optional voice roles described in the message.
      * @param string $expiresAt Prague-local expiry date and time with zone.
      * @param string $adminEmail Email from the refreshed authenticated account.
+     * @param string $adminName Display name from the authenticated account;
+     *   defaults to an empty string.
      * @return bool True when PHP mail accepted the message.
      * @throws FormError When configuration or same-origin request URL is invalid.
      */
@@ -46,7 +69,8 @@ final class InviteMailer
         string $code,
         array $roles,
         string $expiresAt,
-        string $adminEmail
+        string $adminEmail,
+        string $adminName = ''
     ): bool
     {
         if (filter_var($recipient, FILTER_VALIDATE_EMAIL) === false
@@ -90,6 +114,7 @@ final class InviteMailer
             $boundary,
             $baseUrl,
             $adminEmail,
+            $adminName,
             $config,
         );
     }
@@ -100,6 +125,8 @@ final class InviteMailer
      * @param string $projectTitle Book title from the grant transaction.
      * @param list<string> $roles Newly assigned exact roles.
      * @param string $adminEmail Email from the refreshed authenticated account.
+     * @param string $adminName Display name from the authenticated account;
+     *   defaults to an empty string.
      * @return bool True when the configured transport accepts the message.
      * @throws FormError When recipient, book, roles, or mail configuration is invalid.
      */
@@ -108,7 +135,8 @@ final class InviteMailer
         int $projectId,
         string $projectTitle,
         array $roles,
-        string $adminEmail
+        string $adminEmail,
+        string $adminName = ''
     ): bool {
         if (filter_var($recipient, FILTER_VALIDATE_EMAIL) === false
             || $projectId < 1 || $roles === []) {
@@ -153,6 +181,7 @@ final class InviteMailer
             $boundary,
             $baseUrl,
             $adminEmail,
+            $adminName,
             $config,
         );
     }
@@ -164,6 +193,7 @@ final class InviteMailer
      * @param string $boundary Random multipart message boundary.
      * @param string $publicBase Validated browser-visible public base URL.
      * @param string $adminEmail Email from the refreshed authenticated account.
+     * @param string $adminName Display name from the authenticated account.
      * @param array{from:?string,smtp_host:?string,smtp_port:?int} $config Validated mail settings.
      * @return bool True when transport accepts the message.
      */
@@ -174,13 +204,14 @@ final class InviteMailer
         string $boundary,
         string $publicBase,
         string $adminEmail,
+        string $adminName,
         array $config
     ): bool {
         $sender = $this->senderSelection(
             $adminEmail, $publicBase, $config['from']
         );
         $headers = $this->messageHeaders(
-            $boundary, $sender['from'], $sender['reply_to']
+            $boundary, $sender['from'], $sender['reply_to'], $adminName
         );
         $send = fn (): bool => $this->sendTransport(
             $recipient, $subject, $body, $headers, $sender['from']
@@ -321,7 +352,44 @@ final class InviteMailer
                 'reply_to' => null,
             ];
         }
+        $fallbackSender = $this->siteAdministratorSender($host);
+        if ($fallbackSender !== null) {
+            return [
+                'from' => $fallbackSender,
+                'reply_to' => $safeAdminEmail,
+            ];
+        }
         return ['from' => null, 'reply_to' => $safeAdminEmail];
+    }
+
+    /** Select the first safe active site administrator mailbox for this host.
+     * @param string|null $host Validated public DNS hostname, or null when unavailable.
+     * @return string|null Safe same-domain envelope mailbox, or null when none qualifies.
+     */
+    private function siteAdministratorSender(?string $host): ?string
+    {
+        if ($host === null || $this->siteAdministratorEmails === null) {
+            return null;
+        }
+        try {
+            $emails = ($this->siteAdministratorEmails)();
+        } catch (Throwable) {
+            return null;
+        }
+        if (!is_array($emails)) {
+            return null;
+        }
+        foreach ($emails as $email) {
+            if (!is_string($email) || !$this->isSafeMailbox($email)
+                || !$this->isSafeEnvelopeMailbox($email)) {
+                continue;
+            }
+            $domain = strtolower(substr(strrchr($email, '@') ?: '', 1));
+            if ($domain === $host || str_ends_with($host, '.' . $domain)) {
+                return $email;
+            }
+        }
+        return null;
     }
 
     /** Check one mailbox for safe use in mail headers and POSIX arguments.
@@ -371,20 +439,88 @@ final class InviteMailer
      * @param string $boundary Random multipart message boundary.
      * @param string|null $sender Validated From address or null for PHP defaults.
      * @param string|null $replyTo Validated administrator address or null to omit.
+     * @param string $adminName Authenticated inviter display name.
      * @return string Safe MIME headers.
      */
     private function messageHeaders(
         string $boundary,
         ?string $sender,
-        ?string $replyTo
+        ?string $replyTo,
+        string $adminName
     ): string
     {
-        $headers = $sender === null ? '' : 'From: ' . $sender . "\r\n";
+        $displayName = $sender !== null && $replyTo !== null
+            && strcasecmp($sender, $replyTo) !== 0
+            ? $this->encodedDisplayName($adminName) : null;
+        $from = $displayName === null
+            ? $sender
+            : $displayName . ' <' . $sender . '>';
+        $headers = $from === null ? '' : 'From: ' . $from . "\r\n";
         if ($replyTo !== null) {
             $headers .= 'Reply-To: ' . $replyTo . "\r\n";
         }
         return $headers . "MIME-Version: 1.0\r\n"
             . 'Content-Type: multipart/alternative; boundary="' . $boundary . '"';
+    }
+
+    /** Encode a sanitized UTF-8 display name as bounded RFC 2047 words.
+     * @param string $name Authenticated account display name.
+     * @return string|null Encoded words, or null when no safe name remains.
+     */
+    private function encodedDisplayName(string $name): ?string
+    {
+        $name = preg_replace('/[\p{Cc}\p{Cf}]/u', '', $name);
+        if (!is_string($name)) {
+            return null;
+        }
+        $name = preg_replace('/\s+/u', ' ', trim($name));
+        if (!is_string($name) || $name === '') {
+            return null;
+        }
+        $suffix = ' (Dabing)';
+        $characters = preg_split('//u', $name, -1, PREG_SPLIT_NO_EMPTY);
+        if (!is_array($characters)) {
+            return null;
+        }
+        $baseName = '';
+        foreach ($characters as $character) {
+            if (strlen($baseName) + strlen($character)
+                > self::MAX_DISPLAY_NAME_BYTES - strlen($suffix)) {
+                break;
+            }
+            $baseName .= $character;
+        }
+        $baseName = rtrim($baseName);
+        $characters = preg_split(
+            '//u', $baseName . $suffix, -1, PREG_SPLIT_NO_EMPTY
+        );
+        if (!is_array($characters)) {
+            return null;
+        }
+        $chunks = [];
+        $chunk = '';
+        $chunkLength = 0;
+        foreach ($characters as $character) {
+            $characterLength = strlen($character);
+            if ($chunkLength + $characterLength > self::DISPLAY_NAME_CHUNK_BYTES) {
+                $chunks[] = $chunk;
+                $chunk = '';
+                $chunkLength = 0;
+            }
+            $chunk .= $character;
+            $chunkLength += $characterLength;
+        }
+        if ($chunk !== '') {
+            $chunks[] = $chunk;
+        }
+        if ($chunks === []) {
+            return null;
+        }
+        return implode(' ', array_map(
+            static fn (string $part): string => '=?UTF-8?B?'
+                . base64_encode($part) . '?=',
+            $chunks
+        ));
     }
 
     /** Convert transport warnings into safe failures handled by invitation policy.
