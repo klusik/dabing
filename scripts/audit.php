@@ -171,10 +171,11 @@ function auditMailTransport(): void
         $sender = 'admin+tag@example.test';
         $externalAdmin = 'manager+reply@external.test';
         $fallbackSender = 'site-admin@books.example.test';
+        $adminDisplayName = 'Patrik Kořenář';
         $encodedCzechFrom = '=?UTF-8?B?'
-            . base64_encode('Patrik Kořenář') . '?= <' . $externalAdmin . '>';
+            . base64_encode($adminDisplayName) . '?= <' . $externalAdmin . '>';
         $encodedConfiguredCzechFrom = '=?UTF-8?B?'
-            . base64_encode('Patrik Kořenář') . '?= <' . $externalAdmin . '>';
+            . base64_encode($adminDisplayName) . '?= <' . $externalAdmin . '>';
         $darkAdmin = 'dark@email.abc';
         $encodedDarkFrom = '=?UTF-8?B?' . base64_encode('dark')
             . '?= <' . $darkAdmin . '>';
@@ -203,11 +204,11 @@ function auditMailTransport(): void
             . 'if (!$fallbackMailer->sendInvite("fallback@dabing.test",'
             . '"00112233445566778899aabbccddeeff", [],'
             . '"28. 11. 2026 12:00 Europe/Prague", $externalAdmin, '
-            . '"Ředitel Černý")) { exit(27); }'
+            . var_export($adminDisplayName, true) . ')) { exit(27); }'
             . '$configuredMailer = new \\Dabing\\InviteMailer($configuredStorage);'
             . 'if (!$configuredMailer->sendRoleAssignmentNotice("configured@dabing.test",'
             . '74, "Configured book", ["Pilot"], $externalAdmin, '
-            . '"Správce Novák")) { exit(25); }'
+            . var_export($adminDisplayName, true) . ')) { exit(25); }'
             . '$invalidAdmin = "admin" . chr(10) . "@books.example.test";'
             . 'if (!$mailer->sendInvite("invalid-admin@dabing.test",'
             . '"ffeeddccbbaa00998877665544332211", [],'
@@ -348,8 +349,8 @@ function auditMailTransport(): void
             $fallbackSender,
         ];
         $expectedDisplayNames = [
-            3 => 'Patrik Kořenář',
-            4 => 'Patrik Kořenář',
+            3 => $adminDisplayName,
+            4 => $adminDisplayName,
             7 => 'dark',
         ];
         foreach ($messages as $index => $message) {
