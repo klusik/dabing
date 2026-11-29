@@ -271,31 +271,33 @@ Export vyžaduje rozšíření PHP `zip`. Server připraví archiv v neveřejné
 úložišti a po odeslání jej odstraní. Při přípravě potřebuje volné místo
 pro velikost archivu.
 
-## Pošta pro pozvánky
+## Invitation email
 
-E-mailové pozvánky i oznámení o přiřazení postav používají standardní PHP
-`mail()`. Bez souboru `storage/mail.php` použije Dabing adresu přihlášeného
-správce jako hlavičku `From` i odesílatele obálky, pokud web běží na stejné
-doméně jako jeho schránka nebo na její subdoméně. Například adresa
-`admin@example.cz` může být odesílatelem webu `dabing.example.cz`. V opačném
-případě zůstane odesílatelem adresa nastavená serverem a adresa správce se
-použije jako `Reply-To`.
+Invitation emails and role assignment notices use PHP `mail()`. The sender is
+selected in this order: a valid explicit `from` in protected
+`storage/mail.php`, the signed-in administrator when their safe mailbox domain
+matches the public host or one of its parent domains, then the first enabled
+global administrator by account ID with a matching safe mailbox. If no valid
+mailbox matches, PHP uses its configured server default.
 
-Pokud soubor `storage/mail.php` existuje, musí obsahovat platnou adresu `from`,
-která přepíše automatický výběr. Pokud se liší od adresy správce, adresa správce
-se použije jako `Reply-To`. Správně nastavené SPF nebo DKIM pro odesílací doménu
-může podpořit ověření zprávy, ale nezaručuje doručení ani umístění mimo spam.
+When a different authorized mailbox is used, `From` shows the signed-in
+administrator's display name followed by `(Dabing)`, and `Reply-To` keeps their
+exact safe mailbox. Copy `config/mail.example.php` to protected
+`storage/mail.php` to set an explicit `from`, which overrides automatic
+selection. The public invitation link is still built from the validated public
+request URL; Apache's internal rewrite path does not change the public
+subdirectory.
 
-Pokud chcete nastavit vlastního odesílatele, zkopírujte
-`config/mail.example.php` do neveřejného `storage/mail.php` a změňte `from` na
-adresu vaší domény. Dabing sestaví odkaz z ověřené veřejné adresy aktuálního
-požadavku. Interní cesta přepsaná Apachem nemění podadresář v odkazu.
+Laragon can use Mailpit. In `storage/mail.php`, the optional `smtp_host` and
+`smtp_port` keys configure direct SMTP for PHP on Windows. When `sendmail_path`
+is set, Dabing uses that configured command and checks its exit status. The
+default local Mailpit receives mail on port 1025 and displays it on port 8025.
 
-V Laragonu lze použít Mailpit. Pokud máte `storage/mail.php`, volitelné klíče
-`smtp_host` a `smtp_port` nastavují přímé SMTP v PHP na Windows. Je-li nastavený
-`sendmail_path`, Dabing použije nakonfigurovaný příkaz a kontroluje jeho
-návratový kód. Výchozí místní Mailpit přijímá poštu na portu 1025 a zobrazuje
-ji na portu 8025.
+For hosting, configure mail authentication for the domain and sending source
+used by the server. See [VEDOS documentation on SPF, DKIM, DMARC, and PHP
+`mail()`](https://kb.vedos.cz/maily-spf-dkim-dmarc/). These checks can affect
+whether a recipient accepts or filters a message; transport acceptance alone
+does not confirm inbox delivery.
 
 ### Delivery troubleshooting
 

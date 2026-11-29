@@ -50,7 +50,11 @@ final class EmailInviteService
     {
         $this->invites = new EmailInviteModel($database);
         $this->studio = new StudioModel($database);
-        $this->mailer = new InviteMailer($storageDirectory);
+        $this->mailer = new InviteMailer(
+            $storageDirectory,
+            static fn (): array => (new AccountModel($database))
+                ->activeAdministratorEmails()
+        );
     }
 
     /** List owner-managed invitations with Prague-local display timestamps.
@@ -88,6 +92,8 @@ final class EmailInviteService
      * @param string $email Submitted address.
      * @param list<string> $roles Requested exact character names.
      * @param string $adminEmail Email from the refreshed authenticated account.
+     * @param string $adminName Optional refreshed account display name.
+     *   Defaults to empty for backward compatibility.
      * @return void No return value.
      * @throws FormError When owner, address, role, quota, or delivery is invalid.
      */
@@ -96,7 +102,8 @@ final class EmailInviteService
         int $ownerId,
         string $email,
         array $roles,
-        string $adminEmail
+        string $adminEmail,
+        string $adminName = ''
     ): void
     {
         $this->requireOwner($projectId, $ownerId);
@@ -115,7 +122,9 @@ final class EmailInviteService
         $id = $this->invites->issue(
             $projectId, $ownerId, $email, $roles, $hash, $this->expiry()
         );
-        $this->deliver($id, $email, $code, $hash, $roles, $adminEmail);
+        $this->deliver(
+            $id, $email, $code, $hash, $roles, $adminEmail, $adminName
+        );
     }
 
     /** Grant selected roles to an existing account and notify only for new grants.
@@ -124,6 +133,8 @@ final class EmailInviteService
      * @param int $userId Existing recipient account.
      * @param list<string> $roles Exact selected book roles.
      * @param string $adminEmail Email from the refreshed authenticated account.
+     * @param string $adminName Optional refreshed account display name.
+     *   Defaults to empty for backward compatibility.
      * @return array{email:string,project_title:string,roles:list<string>} Grant details and newly assigned roles.
      * @throws FormError When roles are invalid or notification delivery fails after grants save.
      * @throws HttpError When the actor is not an active administrator.
@@ -133,7 +144,8 @@ final class EmailInviteService
         int $adminId,
         int $userId,
         array $roles,
-        string $adminEmail
+        string $adminEmail,
+        string $adminName = ''
     ): array {
         $grant = (new UserAdminService($this->database))->grantRoles(
             $adminId,
@@ -152,7 +164,8 @@ final class EmailInviteService
                 $projectId,
                 $grant['project_title'],
                 $grant['roles'],
-                $adminEmail
+                $adminEmail,
+                $adminName
             );
         } catch (Throwable $caught) {
             $sent = false;
@@ -196,13 +209,16 @@ final class EmailInviteService
      * @param int $ownerId Authenticated owner.
      * @param int $inviteId Invitation row identifier.
      * @param string $adminEmail Email from the refreshed authenticated account.
+     * @param string $adminName Optional refreshed account display name.
+     *   Defaults to empty for backward compatibility.
      * @return void No return value.
      */
     public function resend(
         int $projectId,
         int $ownerId,
         int $inviteId,
-        string $adminEmail
+        string $adminEmail,
+        string $adminName = ''
     ): void
     {
         $this->requireOwner($projectId, $ownerId);
@@ -215,7 +231,8 @@ final class EmailInviteService
             throw new FormError('Pozvánku se nepodařilo obnovit.');
         }
         $this->deliver(
-            $row['id'], $row['email'], $code, $hash, $row['roles'], $adminEmail
+            $row['id'], $row['email'], $code, $hash, $row['roles'],
+            $adminEmail, $adminName
         );
     }
 
@@ -226,6 +243,7 @@ final class EmailInviteService
      * @param string $hash Expected stored digest.
      * @param list<string> $roles Selected exact roles.
      * @param string $adminEmail Email from the refreshed authenticated account.
+     * @param string $adminName Display name from the refreshed authenticated account.
      * @return void No return value.
      */
     private function deliver(
@@ -234,7 +252,8 @@ final class EmailInviteService
         string $code,
         string $hash,
         array $roles,
-        string $adminEmail
+        string $adminEmail,
+        string $adminName
     ): void
     {
         $requestId = Http::requestId();
@@ -249,7 +268,8 @@ final class EmailInviteService
                 $code,
                 $roles,
                 $this->localDate($expiry),
-                $adminEmail
+                $adminEmail,
+                $adminName
             );
             if (!$accepted) {
                 throw new FormError(

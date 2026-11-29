@@ -179,7 +179,9 @@ try {
     }
 
     if ($route === 'email-invite') {
-        $emailInviteController->send($user['id'], $user['email']);
+        $emailInviteController->send(
+            $user['id'], $user['email'], $user['name']
+        );
         exit;
     }
 
