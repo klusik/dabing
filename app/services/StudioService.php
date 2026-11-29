@@ -54,6 +54,16 @@ final class StudioService
         );
     }
 
+    /** Soft-delete one project without removing its data or private files.
+     * @param int $projectId Project selected by the administrator.
+     * @param int $adminId Authenticated administrator performing the action.
+     * @return bool True when the project existed, including an already-deleted project.
+     */
+    public function deleteProject(int $projectId, int $adminId): bool
+    {
+        return $this->model->softDeleteProject($projectId, $adminId);
+    }
+
     /**
      * Store one new attempt for an authorized script line.
      *

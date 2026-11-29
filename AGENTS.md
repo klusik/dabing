@@ -14,6 +14,16 @@ Při změně chování aktualizuj současně typy, dokumentaci deklarací, komen
 existujících fallbacků i oprávnění. Nikdy nesnižuj kontrolu, limit ani typ kvůli
 snazšímu ověření.
 
+## Repository language
+
+- Write source-code identifiers, code comments, docstrings, test
+  descriptions, and public technical documentation in English.
+- Use English for commit subjects and bodies, branch names, GitHub issues,
+  pull requests, review comments, changelogs, and release notes.
+- Keep Dabing's web interface and other user-facing application messages in
+  Czech. Use Czech example content when it is part of the product or needed
+  to test Czech text.
+
 ## Git a ověření
 
 - `main` je stabilní větev, `develop` je integrační větev. Novou práci zakládej

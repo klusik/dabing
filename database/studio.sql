@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS dabing_projects (
     owner_user_id INT UNSIGNED NULL,
     title VARCHAR(200) NOT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    deleted_at DATETIME NULL DEFAULT NULL,
     revision BIGINT UNSIGNED NOT NULL DEFAULT 0,
     PRIMARY KEY (id),
     KEY idx_dabing_projects_owner (owner_user_id),

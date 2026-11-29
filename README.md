@@ -35,6 +35,9 @@ pro běžnou navigaci nevyžaduje.
 Import scénáře má strop 20 MB (20 000 000 bajtů). Při nahrávání souboru
 aplikace zohlední také `upload_max_filesize` a `post_max_size` s rezervou
 pro formulář. U výběru souboru se zobrazí výsledný limit pro daný web.
+V nastavení PHP hostingu použijte `display_errors=Off`. PHP zpracuje
+překročení velikosti POST před spuštěním aplikace. Pokud v této fázi
+vypíše varování do odpovědi, aplikace už nemusí správně odeslat HTTP 413.
 
 ### Aktualizace z verze 0.1.1
 
@@ -113,9 +116,11 @@ aktualizaci přímo na aktuální vydání.
 
 ## Scénář
 
-U importu otevřete `?` a použijte ukázku nebo zkopírujte pokyny. Vlastní
-soubor uložte jako UTF-8 JSON. Verze 2 obsahuje souvislé číslování všech
-nahrávacích jednotek od jedné napříč kapitolami.
+Administrátor otevře **Importovat scénář** a může použít ukázku, stáhnout
+soubor `public/assets/example.json` nebo zkopírovat úplné pokyny pro AI.
+Ukázka v této dokumentaci odpovídá tomuto souboru. Vstup musí být UTF-8 JSON;
+soubor má přednost před vloženým textem, i když je neplatný. Limity souboru a
+vložení odpovídají aktivní konfiguraci serveru; limit 0 způsob importu vypíná.
 
 ```json
 {
@@ -123,29 +128,48 @@ nahrávacích jednotek od jedné napříč kapitolami.
   "title": "O pejskovi",
   "chapters": [
     {
-      "title": "Začátek",
+      "title": "První kapitola",
       "lines": [
         {
           "number": 1,
           "character": "Vypravěč",
-          "text": "Pejsek vyšel do zahrady. V trávě ležela červená čepice."
+          "text": "Pejsek se probudil. Otevřel dveře a vyšel na zahradu."
         },
-        {"number": 2, "character": "Pejsek", "text": "Kdo ji tu asi nechal?"}
+        {
+          "number": 2,
+          "character": "Pejsek",
+          "text": "Dobrý den, zahrado!"
+        }
+      ]
+    },
+    {
+      "title": "Druhá kapitola",
+      "lines": [
+        {
+          "number": 3,
+          "character": "Vypravěč",
+          "text": "Za plotem čekal jeho kamarád."
+        },
+        {
+          "number": 4,
+          "character": "Kamarád",
+          "text": "Ahoj, pejsku!"
+        }
       ]
     }
   ]
 }
 ```
 
-Objekt v `lines` označuje jednu nahrávací jednotku. Text může být věta nebo
-celý odstavec pro jednoho čtenáře. Kapitoly i repliky uvádějte v pořadí
-poslechu. Hodnotu `number` zapisujte jako celé číslo od jedné, například
-`1`. Čísla se zvyšují i při přechodu do další kapitoly. Aplikace u formátu
-verze 1 přiřadí stejná čísla podle pořadí v polích.
-
-Vyžaduje se nejméně jedna kapitola a jedna replika v každé kapitole.
-Scénář má limit 200 kapitol a celkem 9 999 replik. Titul knihy a kapitoly
-může mít 200 znaků, postava 100 znaků a replika 10 000 znaků.
+JSON V2 vyžaduje objekt s `version`, `title` a neprázdným polem `chapters`.
+Každá kapitola má neprázdný `title` a `lines`; replika má celé číslo
+`number`, neprázdné `character` a `text`. Číslování začíná jedničkou a
+pokračuje bez resetu napříč kapitolami. Každá replika představuje text jedné
+postavy nebo vypravěče. Limit je 200 kapitol, 9 999 replik, názvy do 200
+Unicode znaků, postava do 100, replika do 10 000 a hloubka JSON do 8.
+Velikostní limity se načítají z konfigurace a zobrazují se ve formuláři.
+Pokud JSON syntaxe selže, formulář zachová vložený text a zobrazí diagnostiku
+s pozicí chyby.
 
 ## Záznamy a poslech
 
@@ -330,6 +354,8 @@ a klíč pracovního adresáře pod `storage/update-work/`. Obnovte původní
 soubory z jeho `backup/`, odstraňte soubory vzniklé jen přerušenou
 aktualizací a pak odeberte značku údržby. Aplikované DB migrace eviduje
 databáze.
+
+[Přehled změn importu a správy knih v Dabingu 0.5.0](docs/import-json-0.5.0.md)
 
 ## Vývoj
 

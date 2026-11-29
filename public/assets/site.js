@@ -943,26 +943,6 @@ function fillExampleScript(button) {
 }
 
 /**
- * Download the visible example as UTF-8 JSON.
- * @param {HTMLButtonElement} button - The action that starts the download.
- * @returns {void} The browser downloads the current v2 sample.
- */
-function downloadExampleScript(button) {
-    const sample = document.querySelector('[data-script-example]');
-    if (!sample) return;
-    const file = new Blob([sample.textContent.trim() + '\n'], {
-        type: 'application/json;charset=utf-8'
-    });
-    const objectUrl = URL.createObjectURL(file);
-    const link = document.createElement('a');
-    link.href = objectUrl;
-    link.download = 'scenar-json-v2.json';
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-    button.blur();
-}
-
-/**
  * Copy text with clipboard API and a same-page selection fallback.
  * @param {string} text - The exact text to place on the clipboard.
  * @returns {Promise<void>} Resolves when copied or rejects when copying is unavailable.
@@ -1065,10 +1045,21 @@ bindRecorderNodes(document);
 document.querySelectorAll('[data-fill-example]').forEach((button) => {
     button.addEventListener('click', () => fillExampleScript(button));
 });
-document.querySelectorAll('[data-download-example]').forEach((button) => {
-    button.addEventListener('click', () => downloadExampleScript(button));
-});
 document.querySelectorAll('[data-json-guide]').forEach(bindJsonGuidance);
+document.querySelectorAll('[data-project-delete]').forEach((disclosure) => {
+    const summary = disclosure.querySelector('summary');
+    document.addEventListener('click', (event) => {
+        if (disclosure.open && !disclosure.contains(event.target)) {
+            disclosure.open = false;
+        }
+    });
+    document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && disclosure.open) {
+            disclosure.open = false;
+            summary?.focus();
+        }
+    });
+});
 document.querySelectorAll('[data-copy-trigger]').forEach((button) => {
     button.addEventListener('click', async () => {
         const value = button.closest('.popover')?.querySelector('[data-copy-value]')?.value ?? '';
@@ -1098,16 +1089,20 @@ function bindScriptImport(form) {
         const file = fileInput.files?.[0];
         if (!file) return;
         if (Number.isFinite(fileCap) && fileCap > 0 && file.size > fileCap) {
-            fileInput.value = '';
-            hint.textContent = `Soubor přesahuje limit ${fileInput.dataset.maxLabel}.`;
+            hint.textContent = `Vybraný soubor přesahuje limit ${fileInput.dataset.maxLabel}; soubor má přednost a server zobrazí podrobné vysvětlení.`;
             return;
         }
-        editor.value = '';
-        hint.textContent = `Vybráno: ${file.name}`;
+        hint.textContent = `Vybráno: ${file.name}; soubor má přednost před vloženým textem.`;
     });
     editor.addEventListener('input', () => {
-        if (editor.value.trim() && fileInput.files?.length) fileInput.value = '';
-        if (editor.value.trim()) hint.textContent = 'Použije se vložený scénář.';
+        if (editor.value.trim() && !fileInput.files?.length) {
+            const pastedBytes = new Blob([editor.value]).size;
+            hint.textContent = pasteCap === 0
+                ? 'Vkládání scénáře je vypnuté.'
+                : pastedBytes > pasteCap
+                    ? `Vložený JSON má ${pastedBytes} bajtů; limit je ${editor.dataset.maxLabel}.`
+                    : `Vložený JSON: ${pastedBytes} bajtů z limitu ${editor.dataset.maxLabel}.`;
+        }
     });
     form.addEventListener('submit', (event) => {
         if (fileInput.files?.length) return;
@@ -1118,6 +1113,12 @@ function bindScriptImport(form) {
             return;
         }
         const pastedBytes = new Blob([editor.value]).size;
+        if (pasteCap === 0) {
+            event.preventDefault();
+            hint.textContent = 'Vkládání scénáře je vypnuté. Vyberte JSON soubor.';
+            editor.focus();
+            return;
+        }
         if (Number.isFinite(pasteCap) && pasteCap > 0 && pastedBytes > pasteCap) {
             event.preventDefault();
             hint.textContent = `Vložený JSON přesahuje limit ${editor.dataset.maxLabel}.`;
