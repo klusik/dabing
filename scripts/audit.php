@@ -7,8 +7,8 @@ declare(strict_types=1);
  * Repository: klusik/dabing
  * File: scripts/audit.php
  * Module Type: CI audit orchestrator
- * Purpose: Run the repository BASIC syntax, JSON, and schema checks.
- * Responsibilities: Inventory tracked sources, invoke native parsers, and verify repeatable DDL.
+ * Purpose: Run the repository BASIC source, schema, and application checks.
+ * Responsibilities: Check sources and DDL and run import regressions.
  * Author: Rudolf Klusal
  * License: All rights reserved
  */
@@ -729,7 +729,7 @@ function auditSchema(): void
     $requiredColumns = [
         'dabing_users' => ['is_active', 'session_version'],
         'dabing_email_invites' => ['delivery_error'],
-        'dabing_projects' => ['owner_user_id', 'revision'],
+        'dabing_projects' => ['owner_user_id', 'revision', 'deleted_at'],
         'dabing_recordings' => ['user_id', 'is_hidden'],
     ];
     $columnQuery = $database->prepare(
@@ -752,10 +752,11 @@ function auditSchema(): void
             }
         }
         if (($table === 'dabing_projects'
-                && $actualColumns['owner_user_id']['nullable'] !== 'YES')
+                && ($actualColumns['owner_user_id']['nullable'] !== 'YES'
+                    || $actualColumns['deleted_at']['nullable'] !== 'YES'))
             || ($table === 'dabing_recordings'
                 && $actualColumns['user_id']['nullable'] !== 'YES')) {
-            fail('Schema smoke found author-preserving columns that are not nullable.');
+            fail('Schema smoke found unexpected nullability for owner or deletion metadata.');
         }
         foreach ([
             'revision' => '0',
@@ -822,6 +823,22 @@ function auditSchema(): void
     ));
 }
 
+/** Run validator and HTTP regressions against the production application.
+ * @return void No return value.
+ */
+function auditImports(): void
+{
+    foreach (['audit-script-import.php', 'audit-import-http.php'] as $test) {
+        $result = runCommand([PHP_BINARY, dirname(__DIR__) . '/scripts/' . $test]);
+        if ($result['stdout'] !== '') {
+            fwrite(STDOUT, $result['stdout']);
+        }
+        if ($result['status'] !== 0) {
+            fail($test . ' failed. ' . trim($result['stderr']));
+        }
+    }
+}
+
 try {
     $files = trackedFiles();
     auditSources($files);
@@ -831,6 +848,7 @@ try {
         fail($error->getMessage());
     }
     auditSchema();
+    auditImports();
 } catch (Throwable $error) {
     fail('Audit could not complete (' . get_class($error) . ').');
 }

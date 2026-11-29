@@ -31,6 +31,13 @@ final class StudioController
      */
     private const SCRIPT_MULTIPART_HEADROOM_BYTES = 1048576;
 
+    /**
+     * Type: int; Units: bytes; Scope: same-request import error rendering;
+     * Consumers: projects(); Rationale: bounds escaped textarea output while
+     * preserving ordinary repairable pasted drafts.
+     */
+    private const MAX_RETAINED_SCRIPT_BYTES = 1048576;
+
     private readonly StudioModel $model;
     private readonly StudioService $service;
     private readonly PDO $database;
@@ -65,24 +72,70 @@ final class StudioController
     public function projects(): void
     {
         if (Http::method() === 'POST') {
+            if (empty($this->user['is_admin'])) {
+                throw new HttpError(403, 'Import knih může provádět pouze správce.');
+            }
             if ($this->requestBodyExceedsPostLimit()) {
-                Http::notice(
-                    'error',
-                    'Požadavek přesahuje limit post_max_size. Zvyšte limit nebo zvolte menší soubor.'
+                throw new HttpError(
+                    413,
+                    'Požadavek překračuje limit post_max_size. Zvolte menší soubor.'
                 );
-                Http::redirect('projects');
             }
             Http::requireCsrf();
+            $script = '';
             try {
                 $projectId = $this->service->createProject(
                     $this->userId(),
-                    $this->scriptPayload()
+                    $script = $this->scriptPayload()
                 );
             } catch (FormError $error) {
-                Http::notice('error', $error->getMessage());
-                Http::redirect('projects');
+                $isSizeError = str_starts_with($error->diagnosticId, 'import.size.')
+                    || $error->diagnosticId === 'script.size';
+                $status = $isSizeError ? 413
+                    : ($error->diagnosticId === 'import.database.packet_limit' ? 503
+                        : ($error->diagnosticId === 'import.authorization.revoked'
+                            ? 403 : 422));
+                if ($error->diagnosticId === 'import.authorization.revoked') {
+                    throw new HttpError(403, $error->getMessage());
+                }
+                $requestId = Http::requestId();
+                error_log(json_encode([
+                    'event' => 'dabing.import.rejected',
+                    'stage' => 'input_validation',
+                    'request_id' => $requestId,
+                    'diagnostic_id' => $error->diagnosticId,
+                    'chapters' => null,
+                    'lines' => null,
+                    'sqlstate' => null,
+                ], JSON_UNESCAPED_SLASHES));
+                $limits = $this->scriptLimits();
+                $submittedPaste = Http::post('script', false);
+                $keepPaste = strlen($submittedPaste) <= min(
+                    $limits['paste'],
+                    self::MAX_RETAINED_SCRIPT_BYTES
+                );
+                $errorMessage = $error->getMessage();
+                if (!$keepPaste && $submittedPaste !== '') {
+                    $errorMessage .= ' Vložený text byl příliš dlouhý a nebyl zachován.';
+                }
+                Http::render('projects', 'Moje knihy', [
+                    'projects' => $this->model->projectsForUser($this->userId(), true),
+                    'is_admin' => true,
+                    'max_script_bytes' => $limits['file'],
+                    'max_script_paste_bytes' => $limits['paste'],
+                    'script_limits' => $this->scriptLimitContract(),
+                    'script_example' => $this->scriptExample(),
+                    'script' => $keepPaste ? $submittedPaste : '',
+                    'import_error' => [
+                        'message' => $errorMessage,
+                        'diagnostic' => $error->diagnosticId,
+                    ],
+                ], $this->user, $status);
+                return;
             }
-            Http::redirect('project', ['id' => $projectId]);
+            // A committed project remains successful even if the next page cannot open.
+            $_SESSION['committed_import_project_id'] = $projectId;
+            Http::redirect('project', ['id' => $projectId, 'paging' => 'on']);
         }
         $isAdmin = !empty($this->user['is_admin']);
         $projects = $this->model->projectsForUser($this->userId(), $isAdmin);
@@ -92,7 +145,75 @@ final class StudioController
             'is_admin' => $isAdmin,
             'max_script_bytes' => $limits['file'],
             'max_script_paste_bytes' => $limits['paste'],
+            'script_limits' => $this->scriptLimitContract(),
+            'script' => '',
+            'import_error' => null,
+            'script_example' => $isAdmin
+                ? $this->scriptExample() : '',
         ], $this->user);
+    }
+
+    /** Soft-delete a project through the administrator-only POST action.
+     * @return void Sends a 303 response to the project list.
+     */
+    public function deleteProject(): void
+    {
+        if (Http::method() !== 'POST') {
+            throw new HttpError(405, 'Metoda není podporována.');
+        }
+        if (empty($this->user['is_admin'])) {
+            throw new HttpError(403, 'Knihu může odstranit pouze správce.');
+        }
+        Http::requireCsrf();
+        $projectId = Http::postId('project_id');
+        if ($projectId === null) {
+            throw new HttpError(422, 'Vyberte platnou knihu.');
+        }
+        try {
+            $deleted = $this->service->deleteProject(
+                $projectId,
+                $this->userId()
+            );
+        } catch (FormError $error) {
+            if ($error->diagnosticId === 'project.delete.authorization') {
+                throw new HttpError(403, $error->getMessage());
+            }
+            throw $error;
+        }
+        if (!$deleted) {
+            throw new HttpError(404, 'Kniha nebyla nalezena.');
+        }
+        Http::notice('success', 'Kniha byla odstraněna. Její data zůstávají bezpečně uchována.');
+        Http::redirect('projects');
+    }
+
+    /** Build the stable import limits contract consumed by the help panel.
+     * @param array{file:int,paste:int} $limits Effective transport byte caps.
+     * @return array{application_bytes:int,chapters:int,lines:int,title:int,character:int,text:int,depth:int,takes:int} Public validator limits.
+     */
+    private function scriptLimitContract(): array
+    {
+        return [
+            'application_bytes' => ScriptImport::MAX_BYTES,
+            'chapters' => ScriptImport::MAX_CHAPTERS,
+            'lines' => ScriptImport::MAX_LINES,
+            'title' => ScriptImport::MAX_TITLE_LENGTH,
+            'character' => ScriptImport::MAX_CHARACTER_LENGTH,
+            'text' => ScriptImport::MAX_TEXT_LENGTH,
+            'depth' => ScriptImport::MAX_JSON_DEPTH,
+            'takes' => TakeNaming::MAX_ATTEMPTS,
+        ];
+    }
+
+    /** Read the fixed public example JSON for administrators.
+     * @return string Example contents, or an empty string if unavailable.
+     */
+    private function scriptExample(): string
+    {
+        $path = dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'public'
+            . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'example.json';
+        $contents = is_file($path) ? file_get_contents($path) : false;
+        return is_string($contents) ? $contents : '';
     }
 
     /**
@@ -300,6 +421,10 @@ final class StudioController
         }
         $view['export_url'] = Http::url('export-book', ['id' => $projectId]);
         Http::render('project', $view['project']['title'], $view, $this->user);
+        if (session_status() === PHP_SESSION_ACTIVE
+            && ($_SESSION['committed_import_project_id'] ?? null) === $projectId) {
+            unset($_SESSION['committed_import_project_id']);
+        }
     }
 
     /**
@@ -729,8 +854,9 @@ final class StudioController
             0,
             $postLimit - self::SCRIPT_MULTIPART_HEADROOM_BYTES
         );
+        $fileUploadsEnabled = $this->fileUploadsEnabled();
         return [
-            'file' => min(
+            'file' => !$fileUploadsEnabled ? 0 : min(
                 ScriptImport::MAX_BYTES,
                 $this->iniByteLimit('upload_max_filesize'),
                 $usablePostLimit
@@ -781,14 +907,21 @@ final class StudioController
         if (!is_string($contentLength) || !ctype_digit($contentLength)) {
             return false;
         }
-        $requestBytes = filter_var($contentLength, FILTER_VALIDATE_INT);
-        return $requestBytes !== false
-            && $requestBytes > $this->iniByteLimit('post_max_size');
+        $normalizedLength = ltrim($contentLength, '0');
+        $normalizedLength = $normalizedLength === '' ? '0' : $normalizedLength;
+        $limit = (string) $this->iniByteLimit('post_max_size');
+        return strlen($normalizedLength) > strlen($limit)
+            || (strlen($normalizedLength) === strlen($limit)
+                && strcmp($normalizedLength, $limit) > 0);
     }
 
     /**
      * Read bounded JSON from the selected file or paste fallback.
      *
+     * @return string Raw JSON bytes within the effective input limit.
+     * @throws FormError When upload, size, or request data is invalid.
+     */
+    /** Read bounded JSON from the selected file or paste fallback.
      * @return string Raw JSON bytes within the effective input limit.
      * @throws FormError When upload, size, or request data is invalid.
      */
@@ -798,78 +931,183 @@ final class StudioController
         $file = Http::file('script_file');
         if ($file === null) {
             if ($this->requestBodyExceedsPostLimit()) {
-                throw new FormError('Požadavek překračuje limit post_max_size.');
+                throw new FormError(
+                    'Požadavek překračuje limit post_max_size. Zvolte menší soubor.',
+                    'import.size.post'
+                );
             }
             if (array_key_exists('script_file', $_FILES)) {
                 $rawFile = $_FILES['script_file'];
-                if (is_array($rawFile) && is_numeric($rawFile['size'] ?? null)
-                    && (int) $rawFile['size'] > $limits['file']) {
+                $rawSize = is_array($rawFile)
+                    && is_numeric($rawFile['size'] ?? null)
+                    ? (int) $rawFile['size'] : null;
+                if ($rawSize !== null && $rawSize > ScriptImport::MAX_BYTES) {
                     throw new FormError(
-                        'Soubor scénáře překračuje aktuální limit '
-                        . $limits['file'] . ' bajtů.'
+                        'Scénář překračuje aplikační limit '
+                        . ScriptImport::MAX_BYTES . ' bajtů.',
+                        'import.size.application'
                     );
                 }
-                throw new FormError('Nahrané metadata souboru scénáře nejsou platná.');
-            }
-            $script = (string) Http::post('script', false);
-            if (strlen($script) > $limits['paste']) {
+                if ($rawSize !== null && $rawSize > $limits['file']) {
+                    throw new FormError(
+                        'Soubor překračuje účinný limit serveru '
+                        . $limits['file'] . ' bajtů.',
+                        'import.size.file'
+                    );
+                }
                 throw new FormError(
-                    'Vložený scénář překračuje aktuální limit '
-                    . $limits['paste'] . ' bajtů.'
+                    'Metadata nahraného souboru nejsou platná. Vyberte soubor znovu.',
+                    'import.upload.metadata'
                 );
             }
-            return $script;
+            return $this->pastedScript($limits['paste']);
         }
         if ($file['error'] === UPLOAD_ERR_NO_FILE) {
-            $script = (string) Http::post('script', false);
-            if (strlen($script) > $limits['paste']) {
-                throw new FormError(
-                    'Vložený scénář překračuje aktuální limit '
-                    . $limits['paste'] . ' bajtů.'
-                );
-            }
-            return $script;
+            return $this->pastedScript($limits['paste']);
         }
         if ($file['error'] !== UPLOAD_ERR_OK) {
-            $message = match ($file['error']) {
-                UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE =>
-                    'Soubor scénáře překračuje aktuální limit '
-                    . $limits['file'] . ' bajtů.',
-                UPLOAD_ERR_PARTIAL => 'Soubor scénáře se nahrál pouze částečně.',
-                UPLOAD_ERR_NO_TMP_DIR => 'Server nemá dočasné úložiště uploadů.',
-                UPLOAD_ERR_CANT_WRITE => 'Server nemohl soubor scénáře uložit.',
-                UPLOAD_ERR_EXTENSION => 'Nahrání souboru zastavilo rozšíření serveru.',
-                default => 'Soubor scénáře se nepodařilo nahrát.',
+            [$message, $diagnosticId] = match ($file['error']) {
+                UPLOAD_ERR_INI_SIZE => [
+                    'PHP upload_max_filesize omezuje tento soubor. '
+                    . 'Aktuální účinný limit je ' . $limits['file'] . ' bajtů.',
+                    'import.size.upload_max_filesize',
+                ],
+                UPLOAD_ERR_FORM_SIZE => [
+                    'Soubor překročil limit formuláře. Zvolte menší soubor.',
+                    'import.size.form',
+                ],
+                UPLOAD_ERR_PARTIAL => [
+                    'Soubor se nahrál pouze částečně. Nahrajte jej znovu.',
+                    'import.upload.partial',
+                ],
+                UPLOAD_ERR_NO_TMP_DIR => [
+                    'Server nemá dostupnou dočasnou složku pro upload.',
+                    'import.upload.temp_unavailable',
+                ],
+                UPLOAD_ERR_CANT_WRITE => [
+                    'Server nemohl nahraný soubor uložit.',
+                    'import.upload.write_failed',
+                ],
+                UPLOAD_ERR_EXTENSION => [
+                    'Nahrání souboru zastavilo rozšíření serveru.',
+                    'import.upload.blocked',
+                ],
+                default => [
+                    'Soubor se nepodařilo nahrát. Zkuste jej vybrat znovu.',
+                    'import.upload.failed',
+                ],
             };
-            throw new FormError($message);
-        }
-        if ($file['size'] < 1
-            || $file['size'] > $limits['file']
-            || !is_uploaded_file($file['tmp_name'])) {
+            $sizeFailure = in_array($file['error'], [
+                UPLOAD_ERR_INI_SIZE,
+                UPLOAD_ERR_FORM_SIZE,
+            ], true);
             throw new FormError(
-                'Soubor scénáře překračuje aktuální limit '
-                . $limits['file'] . ' bajtů nebo není platným uploadem.'
+                $message,
+                $sizeFailure ? $diagnosticId : $diagnosticId
             );
         }
-        $contents = file_get_contents(
+        if ($file['size'] < 1) {
+            throw new FormError(
+                'Vybraný soubor je prázdný.',
+                'import.upload.empty'
+            );
+        }
+        if ($file['size'] > ScriptImport::MAX_BYTES) {
+            throw new FormError(
+                'Scénář překračuje aplikační limit '
+                . ScriptImport::MAX_BYTES . ' bajtů.',
+                'import.size.application'
+            );
+        }
+        if ($file['size'] > $limits['file']) {
+            $uploadLimit = $this->iniByteLimit('upload_max_filesize');
+            if ($this->fileUploadsEnabled() && $file['size'] > $uploadLimit) {
+                $diagnosticId = 'import.size.upload_max_filesize';
+                $message = 'Soubor překračuje upload_max_filesize.';
+            } else {
+                $diagnosticId = 'import.size.post';
+                $message = 'Soubor překračuje účinný limit post_max_size '
+                    . $limits['file'] . ' bajtů.';
+            }
+            throw new FormError($message, $diagnosticId);
+        }
+        if (!is_uploaded_file($file['tmp_name'])) {
+            throw new FormError(
+                'Nahraný soubor nebyl serverem ověřen jako upload.',
+                'import.upload.invalid'
+            );
+        }
+        $contents = @file_get_contents(
             $file['tmp_name'],
             false,
             null,
             0,
             $limits['file'] + 1
         );
-        if (!is_string($contents)
-            || strlen($contents) !== $file['size']
-            || strlen($contents) > $limits['file']) {
-            throw new FormError('Soubor scénáře se nepodařilo přečíst v celém rozsahu.');
+        if (!is_string($contents) || strlen($contents) !== $file['size']) {
+            throw new FormError(
+                'Server nepřečetl celý nahraný soubor. Nahrajte jej znovu.',
+                'import.upload.read'
+            );
+        }
+        if (strlen($contents) > ScriptImport::MAX_BYTES) {
+            throw new FormError(
+                'Scénář překračuje aplikační limit '
+                . ScriptImport::MAX_BYTES . ' bajtů.',
+                'import.size.application'
+            );
         }
         return $contents;
     }
-    /** Redirect to a project while retaining simple view controls.
-     * @param int $projectId Authorized project identifier.
-     * @param int|null $page Existing page from the submitted form, when present.
-     * @return never Does not return.
+
+    /** Validate and return exact pasted JSON bytes without trimming.
+     * @param int $byteLimit Effective paste byte limit for this request.
+     * @return string Submitted JSON bytes.
+     * @throws FormError When paste is malformed, empty, or exceeds its cap.
      */
+    private function pastedScript(int $byteLimit): string
+    {
+        if (array_key_exists('script', $_POST)
+            && !is_string($_POST['script'])) {
+            throw new FormError(
+                'Vložený scénář musí být textové pole.',
+                'import.paste.invalid'
+            );
+        }
+        $script = $_POST['script'] ?? '';
+        if (!is_string($script)) {
+            $script = '';
+        }
+        if (strlen($script) > $byteLimit) {
+            throw new FormError(
+                'Vložený scénář překračuje aktuální limit '
+                . $byteLimit . ' bajtů.',
+                'import.size.paste'
+            );
+        }
+        if (trim($script) === '') {
+            throw new FormError(
+                'Vyberte soubor JSON nebo vložte jeho obsah.',
+                'import.input.missing'
+            );
+        }
+        return $script;
+    }
+
+    /** Return whether PHP accepts multipart file uploads in this request context.
+     * @return bool True when the file_uploads directive is enabled.
+     */
+    private function fileUploadsEnabled(): bool
+    {
+        $fileUploads = ini_get('file_uploads');
+        $maximumFiles = ini_get('max_file_uploads');
+        return is_string($fileUploads)
+            && !in_array(strtolower(trim($fileUploads)),
+                ['', '0', 'off', 'false', 'no'], true)
+            && is_string($maximumFiles)
+            && (int) $maximumFiles !== 0;
+
+    }
     private function redirectToProject(int $projectId, ?int $page = null): never
     {
         $filter = Http::post('filter') ?: Http::query('filter');

@@ -101,6 +101,22 @@ final class Http
         return is_string($method) ? strtoupper($method) : 'GET';
     }
 
+    /** Return one stable opaque identifier for diagnostics in this request.
+     * @return string Random request identifier containing no user data.
+     */
+    public static function requestId(): string
+    {
+        static $requestId = null;
+        if (!is_string($requestId)) {
+            try {
+                $requestId = bin2hex(random_bytes(8));
+            } catch (\Throwable) {
+                $requestId = substr(hash('sha256', uniqid('', true)), 0, 16);
+            }
+        }
+        return $requestId;
+    }
+
     /** Read one string POST field, optionally trimming surrounding whitespace.
      * @param string $key Expected form key.
      * @param bool $trim Whether to trim string values.
@@ -365,6 +381,8 @@ final class Http
      *     projects?:list<array{id:int,title:string,role?:string,created_at?:string,line_count?:int,recording_count?:int,roles?:list<string>}>,
      *     users?:list<array{id:int,name:string,email:string,is_admin:bool,is_active:bool,books:list<array{id:int,title:string,roles:list<string>}>}>,
      *     max_script_bytes?:int,max_script_paste_bytes?:int,
+     *     script_limits?:array{application_bytes:int,chapters:int,lines:int,title:int,character:int,text:int,depth:int,takes:int},
+     *     script?:string,script_example?:string,import_error?:array{message:string,diagnostic:string}|null,
      *     project?:array{id:int,title:string,role:string},
      *     chapters?:list<array{id:int,title:string,lines:list<array{id:int,position:int,character:string,text:string,selected_recording_id:?int,selected_recording_user_id:?int,number:int,can_record:bool,assigned_name:?string,audio_profile_override?:int|null,takes:list<array{id:int,user_id:?int,user_name:string,created_at:string,is_selected:bool,can_delete:bool,hidden?:bool,can_hide?:bool,attempt_no:int,media_type:string,file_name:string,audio_url:string,download_url:string,audio_profile_override?:int|null,audio_profile_id?:int|null,audio_profile_source?:'take'|'line'|'voice'|null}>}>}>,
      *     members?:list<array{id:int,name:string,is_active:bool,role:string}>,

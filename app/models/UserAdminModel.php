@@ -41,7 +41,7 @@ final class UserAdminModel
             'SELECT p.id, p.title, a.character_name
              FROM dabing_voice_assignments a
              JOIN dabing_projects p ON p.id = a.project_id
-             WHERE a.user_id = ?
+             WHERE a.user_id = ? AND p.deleted_at IS NULL
              ORDER BY p.title, p.id, a.character_name'
         );
         $result = [];
@@ -74,7 +74,7 @@ final class UserAdminModel
     public function projects(): array
     {
         $rows = $this->database->query(
-            'SELECT id, title FROM dabing_projects ORDER BY title, id'
+            'SELECT id, title FROM dabing_projects WHERE deleted_at IS NULL ORDER BY title, id'
         )->fetchAll(PDO::FETCH_ASSOC);
         return array_map(static fn (array $row): array => [
             'id' => (int) $row['id'], 'title' => (string) $row['title'],
@@ -119,7 +119,7 @@ final class UserAdminModel
                     'SELECT 1 FROM dabing_script_lines l
                      JOIN dabing_project_chapters c ON c.id = l.chapter_id
                      JOIN dabing_projects p ON p.id = c.project_id
-                     WHERE p.id = ? AND CAST(l.character_name AS BINARY)
+                     WHERE p.id = ? AND p.deleted_at IS NULL AND CAST(l.character_name AS BINARY)
                        = CAST(? AS BINARY) LIMIT 1 FOR UPDATE'
                 );
                 $role->execute([$projectId, $character]);
@@ -176,7 +176,7 @@ final class UserAdminModel
                 &$context
             ): bool {
                 $project = $this->database->prepare(
-                    'SELECT title FROM dabing_projects WHERE id = ? FOR UPDATE'
+                    'SELECT title FROM dabing_projects WHERE id = ? AND deleted_at IS NULL FOR UPDATE'
                 );
                 $project->execute([$projectId]);
                 $projectTitle = $project->fetchColumn();
@@ -310,7 +310,7 @@ final class UserAdminModel
             $userId,
             function () use ($userId, $projectId, $roles): bool {
                 $exists = $this->database->prepare(
-                    'SELECT 1 FROM dabing_projects WHERE id = ? FOR UPDATE'
+                    'SELECT 1 FROM dabing_projects WHERE id = ? AND deleted_at IS NULL FOR UPDATE'
                 );
                 $exists->execute([$projectId]);
                 if ($exists->fetchColumn() === false) {

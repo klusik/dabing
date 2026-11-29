@@ -1,39 +1,34 @@
 {
   "version": 2,
-  "title": "O pejskovi a kočičce",
+  "title": "O pejskovi",
   "chapters": [
     {
-      "title": "Jak spolu hospodařili",
+      "title": "První kapitola",
       "lines": [
         {
           "number": 1,
           "character": "Vypravěč",
-          "text": "Byla jednou jedna chaloupka a v ní bydleli pejsek s kočičkou. Společně se starali o domácnost a každý den si rozdělili práci."
+          "text": "Pejsek se probudil. Otevřel dveře a vyšel na zahradu."
         },
         {
           "number": 2,
           "character": "Pejsek",
-          "text": "Dnes upečeme dort. Já přinesu mouku a ty připravíš mísu."
-        },
-        {
-          "number": 3,
-          "character": "Kočička",
-          "text": "Dobře, ale každý přidá jen jednu dobrou surovinu, aby se nám dort povedl."
+          "text": "Dobrý den, zahrado!"
         }
       ]
     },
     {
-      "title": "Návštěva",
+      "title": "Druhá kapitola",
       "lines": [
         {
-          "number": 4,
+          "number": 3,
           "character": "Vypravěč",
-          "text": "Když byl dort hotový, položili ho na stůl a zavolali sousedy. Každý dostal veliký kousek."
+          "text": "Za plotem čekal jeho kamarád."
         },
         {
-          "number": 5,
-          "character": "Pejsek",
-          "text": "Příště upečeme ještě větší dort, abychom měli dost pro všechny."
+          "number": 4,
+          "character": "Kamarád",
+          "text": "Ahoj, pejsku!"
         }
       ]
     }
