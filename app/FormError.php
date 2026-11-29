@@ -18,12 +18,18 @@ namespace Dabing;
 /** Signals a validation failure that may be shown to the user. */
 final class FormError extends \RuntimeException
 {
-    /** Create a safe validation error.
+    /** Create a safe validation error with a stable diagnostic identifier.
      * @param string $message Czech message suitable for the user.
+     * @param string $diagnosticId Stable safe identifier for logs and support.
+     * @param \Throwable|null $previous Optional underlying cause.
      * @return void No return value.
      */
-    public function __construct(string $message)
+    public function __construct(
+        string $message,
+        public readonly string $diagnosticId = 'form.invalid',
+        ?\Throwable $previous = null
+    )
     {
-        parent::__construct($message);
+        parent::__construct($message, 0, $previous);
     }
 }

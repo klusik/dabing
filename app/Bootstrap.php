@@ -49,6 +49,7 @@ if (is_file($storage . DIRECTORY_SEPARATOR . 'config.php')) {
 }
 $classes = [
     'app/HttpError.php', 'app/FormError.php', 'app/Http.php',
+    'app/ImportPersistenceException.php',
     'app/models/AccountModel.php', 'app/models/InstallModel.php',
     'app/models/UserAdminModel.php',
     'app/models/EmailInviteModel.php',
@@ -58,7 +59,8 @@ $classes = [
     'app/services/UserAdminService.php',
     'app/services/GitHubReleaseClient.php', 'app/services/UpdatePackage.php',
     'app/services/UpdateService.php',
-    'app/services/TakeNaming.php', 'app/services/ScriptImport.php',
+    'app/services/TakeNaming.php', 'app/services/JsonSyntaxDiagnostic.php',
+    'app/services/ScriptImport.php',
     'app/services/RecordingStorage.php',
     'app/models/StudioModel.php', 'app/services/StudioService.php',
     'app/models/AudioProfileModel.php', 'app/services/AudioProfileService.php',
@@ -81,6 +83,7 @@ $routes = [
     'account' => ['GET', 'POST'],
     'logout' => ['POST'], 'users' => ['GET', 'POST'],
     'projects' => ['GET', 'POST'], 'project' => ['GET'],
+    'delete-project' => ['POST'],
     'audio-profiles' => ['GET', 'POST'],
     'assign-audio-profile' => ['POST'], 'audio-export' => ['GET'],
     'assign-voice' => ['POST'],
@@ -156,6 +159,10 @@ try {
         exit;
     }
     if ($user === null) {
+        if (in_array($route, ['projects', 'delete-project'], true)
+            && $method === 'POST') {
+            throw new HttpError(401, 'Přihlášení vypršelo. Přihlaste se znovu a obnovte formulář.');
+        }
         if ($route === 'audio') {
             throw new HttpError(404, 'Nahrávka nebyla nalezena.');
         }
@@ -191,6 +198,9 @@ try {
     switch ($route) {
         case 'projects':
             $studio->projects();
+            break;
+        case 'delete-project':
+            $studio->deleteProject();
             break;
         case 'project':
             $studio->project();
@@ -229,6 +239,33 @@ try {
             throw new HttpError(404, 'Požadovaná stránka nebyla nalezena.');
     }
 } catch (HttpError $error) {
+    $committedImportId = $_SESSION['committed_import_project_id'] ?? null;
+    $openingCommittedImport = $route === 'project'
+        && is_int($committedImportId)
+        && $committedImportId === Http::queryId('id');
+    if ($openingCommittedImport) {
+        unset($_SESSION['committed_import_project_id']);
+        if ($error->status() >= 500) {
+            $requestId = Http::requestId();
+            error_log(json_encode([
+                'event' => 'dabing.request.failed',
+                'stage' => 'project_open_after_import',
+                'request_id' => $requestId,
+                'diagnostic_id' => 'import.open.failed',
+                'chapters' => null,
+                'lines' => null,
+                'sqlstate' => null,
+            ], JSON_UNESCAPED_SLASHES));
+            $message = 'Kniha byla uložena, ale její otevření se nepodařilo. '
+                . 'Obnovte stránku. Referenční kód: ' . $requestId;
+            if ($jsonResponse) {
+                Http::json(['ok' => false, 'message' => $message], $error->status());
+            }
+            Http::render('error', 'Chyba', [
+                'status' => $error->status(), 'message' => $message,
+            ], isset($user) && is_array($user) ? $user : null, $error->status());
+        }
+    }
     if ($route === 'upload') {
         Http::json(['ok' => false, 'message' => $error->getMessage()], $error->status());
     }
@@ -239,20 +276,83 @@ try {
         'status' => $error->status(), 'message' => $error->getMessage(),
     ], isset($user) && is_array($user) ? $user : null, $error->status());
 } catch (Throwable $error) {
-    error_log(sprintf(
-        'Dabing request failed: %s at %s:%d',
-        get_class($error), $error->getFile(), $error->getLine()
-    ));
-    if ($route === 'upload') {
-        Http::json(['ok' => false, 'message' => 'Požadavek se nepodařilo zpracovat.'], 500);
+    $committedImportId = $_SESSION['committed_import_project_id'] ?? null;
+    $openingCommittedImport = $route === 'project'
+        && $method === 'GET'
+        && is_int($committedImportId)
+        && $committedImportId === Http::queryId('id');
+    $importPost = $route === 'projects' && $method === 'POST';
+    $importFailure = $openingCommittedImport || $importPost;
+    if (!$importFailure) {
+        error_log(sprintf(
+            'Dabing request failed: %s at %s:%d',
+            get_class($error), $error->getFile(), $error->getLine()
+        ));
+        if ($route === 'upload') {
+            Http::json(['ok' => false, 'message' => 'Požadavek se nepodařilo zpracovat.'], 500);
+        }
+        if ($jsonResponse) {
+            Http::json([
+                'ok' => false,
+                'message' => 'Požadavek se nepodařilo zpracovat.',
+            ], 500);
+        }
+        Http::render('error', 'Chyba', [
+            'status' => 500, 'message' => 'Požadavek se nepodařilo zpracovat.',
+        ], isset($user) && is_array($user) ? $user : null, 500);
     }
-    if ($jsonResponse) {
-        Http::json([
-            'ok' => false,
-            'message' => 'Požadavek se nepodařilo zpracovat.',
-        ], 500);
+
+    $requestId = Http::requestId();
+    $diagnosticId = 'request.unexpected';
+    $sqlState = null;
+    if ($openingCommittedImport) {
+        unset($_SESSION['committed_import_project_id']);
+        $diagnosticId = 'import.open.failed';
     }
+    if ($error instanceof Dabing\ImportPersistenceException) {
+        $diagnosticId = $error->stage === 'commit'
+            ? 'import.commit.outcome_unknown' : 'import.database.failure';
+        $sqlException = $error->getPrevious();
+        $sqlState = $sqlException instanceof PDOException
+            ? (is_array($sqlException->errorInfo ?? null)
+                ? ($sqlException->errorInfo[0] ?? null)
+                : $sqlException->getCode())
+            : null;
+    } elseif ($error instanceof PDOException) {
+        $diagnosticId = 'database.failure';
+        $sqlState = is_array($error->errorInfo ?? null)
+            ? ($error->errorInfo[0] ?? null) : $error->getCode();
+    }
+    error_log(json_encode([
+        'event' => 'dabing.request.failed',
+        'stage' => $error instanceof Dabing\ImportPersistenceException
+            ? $error->stage
+            : ($openingCommittedImport ? 'project_open_after_import' : 'script_import'),
+        'request_id' => $requestId,
+        'diagnostic_id' => $diagnosticId,
+        'chapters' => $error instanceof Dabing\ImportPersistenceException
+            ? $error->chapters : null,
+        'lines' => $error instanceof Dabing\ImportPersistenceException
+            ? $error->lines : null,
+        'sqlstate' => is_string($sqlState) ? $sqlState : null,
+    ], JSON_UNESCAPED_SLASHES));
+    $status = in_array($diagnosticId, [
+        'database.failure', 'import.database.failure',
+        'import.commit.outcome_unknown',
+    ], true) ? 503 : 500;
+    $message = $openingCommittedImport
+        ? 'Kniha byla uložena, ale její otevření se nepodařilo. '
+            . 'Obnovte stránku. Referenční kód: ' . $requestId
+        : ($diagnosticId === 'import.commit.outcome_unknown'
+            ? 'Výsledek uložení knihy se nepodařilo ověřit. '
+                . 'Obnovte seznam knih. Referenční kód: ' . $requestId
+            : ($status === 503
+                ? 'Databázovou operaci se nepodařilo dokončit. '
+                    . 'Referenční kód: ' . $requestId
+                : 'Požadavek se nepodařilo zpracovat. Referenční kód: '
+                    . $requestId));
     Http::render('error', 'Chyba', [
-        'status' => 500, 'message' => 'Požadavek se nepodařilo zpracovat.',
-    ], isset($user) && is_array($user) ? $user : null, 500);
+        'status' => $status,
+        'message' => $message,
+    ], isset($user) && is_array($user) ? $user : null, $status);
 }

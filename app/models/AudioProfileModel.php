@@ -38,7 +38,10 @@ final class AudioProfileModel
         $params = [];
         if ($projectId !== null) {
             $sql .= ' JOIN dabing_audio_profile_assignments a
-                       ON a.profile_id = p.id AND a.project_id = ?';
+                       ON a.profile_id = p.id AND a.project_id = ?
+                      JOIN dabing_projects active_project
+                        ON active_project.id = a.project_id
+                       AND active_project.deleted_at IS NULL';
             $params[] = $projectId;
         }
         $sql .= ' ORDER BY p.name, p.id';
@@ -94,7 +97,7 @@ final class AudioProfileModel
             'UPDATE dabing_projects p
              JOIN dabing_audio_profile_assignments a ON a.project_id = p.id
              SET p.revision = p.revision + 1
-             WHERE a.profile_id = ?'
+             WHERE a.profile_id = ? AND p.deleted_at IS NULL'
         );
         $revision->execute([$id]);
         $this->database->commit();
@@ -127,7 +130,7 @@ final class AudioProfileModel
         $this->database->beginTransaction();
         try {
             $project = $this->database->prepare(
-                'SELECT id FROM dabing_projects WHERE id = ? FOR UPDATE'
+                'SELECT id FROM dabing_projects WHERE id = ? AND deleted_at IS NULL FOR UPDATE'
             );
             $project->execute([$projectId]);
             if ($project->fetchColumn() === false) {
@@ -262,7 +265,7 @@ final class AudioProfileModel
         $this->database->beginTransaction();
         try {
             $lock = $this->database->prepare(
-                'SELECT id FROM dabing_projects WHERE id = ? FOR UPDATE'
+                'SELECT id FROM dabing_projects WHERE id = ? AND deleted_at IS NULL FOR UPDATE'
             );
             $lock->execute([$projectId]);
             if ($lock->fetchColumn() === false) {
@@ -309,7 +312,9 @@ final class AudioProfileModel
     {
         $query = $this->database->prepare(
             'SELECT scope, target_id, character_name, user_id, profile_id
-             FROM dabing_audio_profile_assignments WHERE project_id = ?'
+             FROM dabing_audio_profile_assignments a
+             JOIN dabing_projects p ON p.id = a.project_id
+             WHERE a.project_id = ? AND p.deleted_at IS NULL'
         );
         $query->execute([$projectId]);
         return array_map(static fn (array $row): array => [
@@ -341,7 +346,7 @@ final class AudioProfileModel
              LEFT JOIN dabing_project_chapters c ON c.project_id = p.id
              LEFT JOIN dabing_script_lines l ON l.chapter_id = c.id
              LEFT JOIN dabing_recordings r ON r.line_id = l.id
-             WHERE p.id = ?
+             WHERE p.id = ? AND p.deleted_at IS NULL
              ORDER BY c.position, c.id, l.position, l.id, r.attempt_no, r.id'
         );
         $query->execute([$projectId]);

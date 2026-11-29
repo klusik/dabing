@@ -26,11 +26,25 @@ final class StudioModel
     private const PROJECT_PAGE_SIZE = 80;
 
     /**
-     * Type: int; Units: lines per statement; Scope: one project import;
-     * Consumers: createProject(); Rationale: reduce database round trips while
-     * keeping each four-parameter row batch bounded to 800 placeholders.
+     * Type: int; Units: rows per statement; Scope: one project import;
+     * Consumers: lineInsertBatches(); Rationale: caps placeholders at 800 while
+     * the independent byte budget adapts each statement to the database packet.
      */
     private const LINE_INSERT_BATCH_SIZE = 200;
+
+    /**
+     * Type: int; Units: bytes per row; Scope: import packet estimate;
+     * Consumers: lineInsertBatches(); Rationale: reserves space for SQL, four
+     * parameter frames, and protocol overhead around each UTF-8 row.
+     */
+    private const LINE_INSERT_FRAME_BYTES = 512;
+
+    /**
+     * Type: int; Units: ratio; Scope: SQL packet budget;
+     * Consumers: createProject(); Rationale: leave one quarter of configured
+     * max_allowed_packet available for statement and driver framing variance.
+     */
+    private const PACKET_BUDGET_PERCENT = 75;
 
     /**
      * Create the persistence model.
@@ -63,7 +77,8 @@ final class StudioModel
                      JOIN dabing_project_chapters c ON c.id = l.chapter_id
                      WHERE c.project_id = p.id) AS recording_count
              FROM dabing_projects p
-             WHERE (:admin_access = 1 OR EXISTS (SELECT 1 FROM dabing_voice_assignments a
+             WHERE p.deleted_at IS NULL
+               AND (:admin_access = 1 OR EXISTS (SELECT 1 FROM dabing_voice_assignments a
                                WHERE a.project_id = p.id
                                  AND a.user_id = :member))
              ORDER BY p.created_at DESC, p.id DESC'
@@ -96,7 +111,9 @@ final class StudioModel
             'SELECT character_name
              FROM dabing_script_lines l
              JOIN dabing_project_chapters c ON c.id = l.chapter_id
+             JOIN dabing_projects p ON p.id = c.project_id
              WHERE c.project_id = ?
+               AND p.deleted_at IS NULL
              GROUP BY CAST(l.character_name AS BINARY), l.character_name
              ORDER BY MIN(c.position), MIN(l.position), MIN(l.id)'
         );
@@ -116,12 +133,51 @@ final class StudioModel
      */
     public function createProject(int $ownerId, array $script): int
     {
-        $this->database->beginTransaction();
+        $stage = 'begin';
+        $lineCount = array_sum(array_map(
+            static fn (array $chapter): int => count($chapter['lines']),
+            $script['chapters']
+        ));
         try {
+            $this->database->beginTransaction();
+            $stage = 'lock_admin';
+            $account = $this->database->prepare(
+                'SELECT is_admin, is_active FROM dabing_users WHERE id = ? FOR UPDATE'
+            );
+            $account->execute([$ownerId]);
+            $authority = $account->fetch(PDO::FETCH_ASSOC);
+            if (!is_array($authority)
+                || (int) $authority['is_admin'] !== 1
+                || (int) $authority['is_active'] !== 1) {
+                throw new FormError(
+                    'Import knih může provádět pouze aktivní správce.',
+                    'import.authorization.revoked'
+                );
+            }
+            $stage = 'packet_budget';
+            $packetQuery = $this->database->query(
+                'SELECT @@SESSION.max_allowed_packet'
+            );
+            $packetValue = $packetQuery->fetchColumn();
+            $packetQuery->closeCursor();
+            if (!is_numeric($packetValue) || (int) $packetValue < 1) {
+                throw new \RuntimeException(
+                    'Database packet limit could not be read.'
+                );
+            }
+            $packetLimit = (int) $packetValue;
+            $packetBudget = intdiv($packetLimit, 100)
+                * self::PACKET_BUDGET_PERCENT
+                + intdiv(
+                    ($packetLimit % 100) * self::PACKET_BUDGET_PERCENT,
+                    100
+                );
+            $stage = 'insert_project';
             $project = $this->database->prepare(
                 'INSERT INTO dabing_projects (owner_user_id, title) VALUES (?, ?)'
             );
             $project->execute([$ownerId, $script['title']]);
+            $stage = 'insert_chapters_and_lines';
             $projectId = (int) $this->database->lastInsertId();
 
             $chapterInsert = $this->database->prepare(
@@ -135,10 +191,11 @@ final class StudioModel
                     $chapter['title'],
                 ]);
                 $chapterId = (int) $this->database->lastInsertId();
-                foreach (array_chunk(
+                $position = 1;
+                foreach ($this->lineInsertBatches(
                     $chapter['lines'],
-                    self::LINE_INSERT_BATCH_SIZE
-                ) as $batchIndex => $lineBatch) {
+                    $packetBudget
+                ) as $lineBatch) {
                     $rowCount = count($lineBatch);
                     $valuesSql = implode(
                         ', ',
@@ -150,19 +207,115 @@ final class StudioModel
                          VALUES ' . $valuesSql
                     );
                     $parameters = [];
-                    $firstPosition = ($batchIndex
-                        * self::LINE_INSERT_BATCH_SIZE) + 1;
-                    foreach ($lineBatch as $batchOffset => $line) {
+                    foreach ($lineBatch as $line) {
                         $parameters[] = $chapterId;
-                        $parameters[] = $firstPosition + $batchOffset;
+                        $parameters[] = $position++;
                         $parameters[] = $line['character'];
                         $parameters[] = $line['text'];
                     }
                     $lineInsert->execute($parameters);
                 }
             }
+            $stage = 'commit';
             $this->database->commit();
             return $projectId;
+        } catch (\PDOException $exception) {
+            if ($this->database->inTransaction()) {
+                try {
+                    $this->database->rollBack();
+                } catch (\PDOException) {
+                    // Keep the original failure; a broken connection may leave
+                    // the commit outcome uncertain and rollback cannot resolve it.
+                }
+            }
+            throw new ImportPersistenceException(
+                $stage,
+                count($script['chapters']),
+                $lineCount,
+                $exception
+            );
+        } catch (\Throwable $exception) {
+            if ($this->database->inTransaction()) {
+                $this->database->rollBack();
+            }
+            throw $exception;
+        }
+    }
+
+    /** Build bounded batches lazily against the conservative packet budget.
+     * @param list<array{number:int,character:string,text:string}> $lines Validated chapter lines.
+     * @param int $byteBudget Conservative payload budget for one SQL statement.
+     * @return \Generator<int,list<array{number:int,character:string,text:string}>> Batches of at most 200 lines.
+     * @throws FormError When one line cannot fit the available packet budget.
+     */
+    private function lineInsertBatches(array $lines, int $byteBudget): \Generator
+    {
+        $batch = [];
+        $batchBytes = 0;
+        foreach ($lines as $line) {
+            $lineBytes = strlen($line['character']) + strlen($line['text'])
+                + self::LINE_INSERT_FRAME_BYTES;
+            if ($lineBytes > $byteBudget) {
+                throw new FormError(
+                    'Databáze nemůže přijmout tuto repliku v aktuálním limitu. '
+                    . 'Požádejte správce hostingu o zvýšení max_allowed_packet.',
+                    'import.database.packet_limit'
+                );
+            }
+            if ($batch !== [] && (
+                count($batch) >= self::LINE_INSERT_BATCH_SIZE
+                || $batchBytes + $lineBytes > $byteBudget
+            )) {
+                yield $batch;
+                $batch = [];
+                $batchBytes = 0;
+            }
+            $batch[] = $line;
+            $batchBytes += $lineBytes;
+        }
+        if ($batch !== []) {
+            yield $batch;
+        }
+    }
+
+    /** Soft-delete a project after locking and rechecking administrator authority.
+     * @param int $projectId Project identifier requested for deletion.
+     * @param int $adminId Authenticated administrator identifier.
+     * @return bool True when the project exists, including an already-deleted project.
+     */
+    public function softDeleteProject(int $projectId, int $adminId): bool
+    {
+        $this->database->beginTransaction();
+        try {
+            $admin = $this->database->prepare(
+                'SELECT is_admin, is_active FROM dabing_users WHERE id = ? FOR UPDATE'
+            );
+            $admin->execute([$adminId]);
+            $authority = $admin->fetch(PDO::FETCH_ASSOC);
+            if (!is_array($authority)
+                || (int) $authority['is_admin'] !== 1
+                || (int) $authority['is_active'] !== 1) {
+                throw new FormError(
+                    'Knihu může odstranit pouze aktivní správce.',
+                    'project.delete.authorization'
+                );
+            }
+            $project = $this->database->prepare(
+                'SELECT id FROM dabing_projects WHERE id = ? FOR UPDATE'
+            );
+            $project->execute([$projectId]);
+            if ($project->fetchColumn() === false) {
+                $this->database->commit();
+                return false;
+            }
+            $delete = $this->database->prepare(
+                'UPDATE dabing_projects
+                 SET deleted_at = COALESCE(deleted_at, CURRENT_TIMESTAMP)
+                 WHERE id = ?'
+            );
+            $delete->execute([$projectId]);
+            $this->database->commit();
+            return true;
         } catch (\Throwable $exception) {
             if ($this->database->inTransaction()) {
                 $this->database->rollBack();
@@ -205,7 +358,8 @@ final class StudioModel
                         WHERE any_chapter.project_id = p.id
                     ) AS has_recordings
              FROM dabing_projects p
-             WHERE p.id = :project AND (:admin_access = 1 OR EXISTS (SELECT 1 FROM dabing_voice_assignments grant_role
+             WHERE p.id = :project AND p.deleted_at IS NULL
+               AND (:admin_access = 1 OR EXISTS (SELECT 1 FROM dabing_voice_assignments grant_role
                           WHERE grant_role.project_id = p.id
                             AND grant_role.user_id = :member))'
         );
@@ -245,6 +399,9 @@ final class StudioModel
              FROM dabing_script_lines l
              JOIN dabing_project_chapters c ON c.id = l.chapter_id
              WHERE c.project_id = :project
+               AND EXISTS (SELECT 1 FROM dabing_projects active_project
+                           WHERE active_project.id = c.project_id
+                             AND active_project.deleted_at IS NULL)
                AND (:my_takes = 0 OR EXISTS (
                    SELECT 1 FROM dabing_voice_assignments a
                    WHERE a.project_id = c.project_id AND a.user_id = :take_user
@@ -283,6 +440,9 @@ final class StudioModel
                  FROM dabing_script_lines l
                  JOIN dabing_project_chapters c ON c.id = l.chapter_id
                  WHERE c.project_id = :project
+                   AND EXISTS (SELECT 1 FROM dabing_projects active_project
+                               WHERE active_project.id = c.project_id
+                                 AND active_project.deleted_at IS NULL)
                    AND (:my_takes = 0 OR EXISTS (
                        SELECT 1 FROM dabing_voice_assignments own_role
                        WHERE own_role.project_id = c.project_id
@@ -377,7 +537,9 @@ final class StudioModel
                                  SEPARATOR \' · \') AS role
              FROM dabing_voice_assignments a
              JOIN dabing_users u ON u.id = a.user_id
-             WHERE a.project_id = ?
+             WHERE a.project_id = ? AND EXISTS (
+                 SELECT 1 FROM dabing_projects p
+                 WHERE p.id = a.project_id AND p.deleted_at IS NULL)
              GROUP BY u.id, u.name, u.is_active ORDER BY u.name, u.id'
         );
         $membersQuery->execute([$projectId]);
@@ -393,7 +555,9 @@ final class StudioModel
                     u.is_active
              FROM dabing_voice_assignments a
              LEFT JOIN dabing_users u ON u.id = a.user_id
-             WHERE a.project_id = ?
+             WHERE a.project_id = ? AND EXISTS (
+                 SELECT 1 FROM dabing_projects p
+                 WHERE p.id = a.project_id AND p.deleted_at IS NULL)
              ORDER BY CAST(a.character_name AS BINARY), a.user_id'
         );
         $assignmentQuery->execute([$projectId]);
@@ -424,7 +588,10 @@ final class StudioModel
             'SELECT l.id, l.character_name
              FROM dabing_script_lines l
              JOIN dabing_project_chapters c ON c.id = l.chapter_id
-             WHERE c.project_id = ? ORDER BY c.position, c.id, l.position, l.id'
+             WHERE c.project_id = ? AND EXISTS (
+                 SELECT 1 FROM dabing_projects p
+                 WHERE p.id = c.project_id AND p.deleted_at IS NULL)
+             ORDER BY c.position, c.id, l.position, l.id'
         );
         $rolesQuery->execute([$projectId]);
         $lineNumbers = [];
@@ -496,7 +663,10 @@ final class StudioModel
              JOIN dabing_project_chapters c ON c.id = l.chapter_id
              JOIN dabing_recordings r
                ON r.id = l.selected_recording_id AND r.line_id = l.id
-             WHERE c.project_id = ? ORDER BY c.position, c.id, l.position, l.id'
+             WHERE c.project_id = ? AND EXISTS (
+                 SELECT 1 FROM dabing_projects p
+                 WHERE p.id = c.project_id AND p.deleted_at IS NULL)
+             ORDER BY c.position, c.id, l.position, l.id'
         );
         $playlistQuery->execute([$projectId]);
         $playlist = [];
@@ -557,7 +727,7 @@ final class StudioModel
     ): ?string {
         $projectQuery = $this->database->prepare(
             'SELECT p.revision FROM dabing_projects p
-             WHERE p.id = ? AND (? = 1 OR EXISTS (
+             WHERE p.id = ? AND p.deleted_at IS NULL AND (? = 1 OR EXISTS (
                  SELECT 1 FROM dabing_voice_assignments a
                  WHERE a.project_id = p.id AND a.user_id = ?))'
         );
@@ -570,7 +740,9 @@ final class StudioModel
             'SELECT a.character_name, a.user_id, u.name AS user_name, u.is_active
              FROM dabing_voice_assignments a
              JOIN dabing_users u ON u.id = a.user_id
-             WHERE a.project_id = ?
+             WHERE a.project_id = ? AND EXISTS (
+                 SELECT 1 FROM dabing_projects p
+                 WHERE p.id = a.project_id AND p.deleted_at IS NULL)
              ORDER BY CAST(a.character_name AS BINARY), a.user_id'
         );
         $assignmentQuery->execute([$projectId]);
@@ -640,7 +812,7 @@ final class StudioModel
              LEFT JOIN dabing_project_chapters c ON c.project_id = p.id
              LEFT JOIN dabing_script_lines l ON l.chapter_id = c.id
              LEFT JOIN dabing_recordings r ON r.line_id = l.id
-             WHERE p.id = ? AND ? = 1
+             WHERE p.id = ? AND p.deleted_at IS NULL AND ? = 1
              ORDER BY c.position, c.id, l.position, l.id,
                       r.attempt_no, r.id'
         );
@@ -708,6 +880,7 @@ final class StudioModel
                    AND r.id = :recording
                  SET l.selected_recording_id = r.id
                  WHERE l.id = :line AND c.project_id = :project
+                   AND p.deleted_at IS NULL
                    AND :admin = 1'
             );
             $statement->execute([
@@ -726,7 +899,8 @@ final class StudioModel
                  JOIN dabing_project_chapters c ON c.id = l.chapter_id
                  JOIN dabing_projects p ON p.id = c.project_id
                  JOIN dabing_recordings r ON r.line_id = l.id
-                 WHERE p.id = ? AND ? = 1 AND l.id = ?
+                 WHERE p.id = ? AND p.deleted_at IS NULL
+                   AND ? = 1 AND l.id = ?
                    AND r.id = ? AND l.selected_recording_id = r.id'
             );
             $verify->execute([
@@ -762,7 +936,8 @@ final class StudioModel
              FROM dabing_script_lines l
              JOIN dabing_project_chapters c ON c.id = l.chapter_id
              JOIN dabing_projects p ON p.id = c.project_id
-             WHERE p.id = ? AND l.id = ? AND EXISTS (
+             WHERE p.id = ? AND p.deleted_at IS NULL
+               AND l.id = ? AND EXISTS (
                    SELECT 1 FROM dabing_voice_assignments grant_role
                    WHERE grant_role.project_id = p.id
                      AND grant_role.user_id = ?)'
@@ -800,7 +975,8 @@ final class StudioModel
                  JOIN dabing_project_chapters c ON c.project_id = p.id
                  JOIN dabing_script_lines l ON l.chapter_id = c.id
                  JOIN dabing_recordings r ON r.line_id = l.id
-                 WHERE p.id = ? AND l.id = ? AND r.id = ?
+                 WHERE p.id = ? AND p.deleted_at IS NULL
+                   AND l.id = ? AND r.id = ?
                    AND (? = 1 OR EXISTS (
                        SELECT 1 FROM dabing_voice_assignments a
                        WHERE a.project_id = p.id AND a.user_id = ?))
@@ -889,7 +1065,7 @@ final class StudioModel
                  FROM dabing_script_lines l
                  JOIN dabing_project_chapters c ON c.id = l.chapter_id
                  JOIN dabing_projects p ON p.id = c.project_id
-                 WHERE p.id = ? AND l.id = ?
+                 WHERE p.id = ? AND p.deleted_at IS NULL AND l.id = ?
                    AND (? = 1 OR EXISTS (
                        SELECT 1 FROM dabing_voice_assignments grant_role
                        WHERE grant_role.project_id = p.id
@@ -1034,7 +1210,8 @@ final class StudioModel
                  JOIN dabing_project_chapters c ON c.project_id = p.id
                  JOIN dabing_script_lines l ON l.chapter_id = c.id
                  JOIN dabing_recordings r ON r.line_id = l.id
-                 WHERE p.id = ? AND l.id = ? AND r.id = ?
+                 WHERE p.id = ? AND p.deleted_at IS NULL
+                   AND l.id = ? AND r.id = ?
                    AND ? = 1
                  FOR UPDATE'
             );
@@ -1165,7 +1342,7 @@ final class StudioModel
              JOIN dabing_script_lines l ON l.id = r.line_id
              JOIN dabing_project_chapters c ON c.id = l.chapter_id
              JOIN dabing_projects p ON p.id = c.project_id
-             WHERE r.id = ? AND (? = 1 OR (
+                 WHERE p.deleted_at IS NULL AND r.id = ? AND (? = 1 OR (
                  EXISTS (
                      SELECT 1 FROM dabing_voice_assignments grant_role
                      WHERE grant_role.project_id = p.id

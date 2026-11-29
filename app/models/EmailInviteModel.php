@@ -54,7 +54,7 @@ final class EmailInviteModel
     {
         $query = $this->database->prepare(
             'SELECT 1 FROM dabing_projects p JOIN dabing_users u ON u.id = :user '
-            . 'WHERE p.id = :project AND u.is_active = 1 '
+            . 'WHERE p.id = :project AND p.deleted_at IS NULL AND u.is_active = 1 '
             . 'AND (p.owner_user_id = u.id OR u.is_admin = 1) LIMIT 1'
         );
         $query->execute(['user' => $userId, 'project' => $projectId]);
@@ -88,6 +88,14 @@ final class EmailInviteModel
     {
         $this->database->beginTransaction();
         try {
+            $project = $this->database->prepare(
+                'SELECT id FROM dabing_projects WHERE id = :project '
+                . 'AND deleted_at IS NULL FOR UPDATE'
+            );
+            $project->execute(['project' => $projectId]);
+            if ($project->fetchColumn() === false) {
+                throw new FormError('Kniha nebyla nalezena nebo byla odstraněna.');
+            }
             $this->reserveSend($ownerId);
             $expire = $this->database->prepare(
                 'UPDATE dabing_email_invites SET invalidated_at = UTC_TIMESTAMP() '
@@ -186,7 +194,9 @@ final class EmailInviteModel
             'UPDATE dabing_email_invites SET delivered_at = :sent, expires_at = :expiry, '
             . 'delivery_error = NULL WHERE id = :id AND code_hash = :hash '
             . 'AND delivered_at IS NULL AND claimed_at IS NULL '
-            . 'AND invalidated_at IS NULL'
+            . 'AND invalidated_at IS NULL AND EXISTS ('
+            . 'SELECT 1 FROM dabing_projects p '
+            . 'WHERE p.id = dabing_email_invites.project_id AND p.deleted_at IS NULL)'
         );
         $statement->execute([
             'sent' => $sentAt, 'expiry' => $expiry, 'id' => $id, 'hash' => $hash,
@@ -206,7 +216,9 @@ final class EmailInviteModel
             'UPDATE dabing_email_invites SET invalidated_at = UTC_TIMESTAMP(), '
             . 'delivery_error = :error WHERE id = :id AND code_hash = :hash '
             . 'AND delivered_at IS NULL AND claimed_at IS NULL '
-            . 'AND invalidated_at IS NULL'
+            . 'AND invalidated_at IS NULL AND EXISTS ('
+            . 'SELECT 1 FROM dabing_projects p '
+            . 'WHERE p.id = dabing_email_invites.project_id AND p.deleted_at IS NULL)'
         );
         $statement->execute(['error' => mb_substr($summary, 0, 255), 'id' => $id, 'hash' => $hash]);
     }
@@ -220,7 +232,9 @@ final class EmailInviteModel
         $query = $this->database->prepare(
             'SELECT id, invited_email, expires_at, created_at, delivered_at, '
             . 'claimed_at, invalidated_at, delivery_error FROM dabing_email_invites '
-            . 'WHERE project_id = :project ORDER BY created_at DESC, id DESC'
+            . 'WHERE project_id = :project AND EXISTS ('
+            . 'SELECT 1 FROM dabing_projects p WHERE p.id = dabing_email_invites.project_id '
+            . 'AND p.deleted_at IS NULL) ORDER BY created_at DESC, id DESC'
         );
         $query->execute(['project' => $projectId]);
         $rows = $query->fetchAll(PDO::FETCH_ASSOC);
@@ -255,6 +269,8 @@ final class EmailInviteModel
         $statement = $this->database->prepare(
             'UPDATE dabing_email_invites SET invalidated_at = UTC_TIMESTAMP() '
             . 'WHERE id = :id AND project_id = :project AND claimed_at IS NULL '
+            . 'AND EXISTS (SELECT 1 FROM dabing_projects p '
+            . 'WHERE p.id = dabing_email_invites.project_id AND p.deleted_at IS NULL) '
             . 'AND invalidated_at IS NULL'
         );
         $statement->execute(['id' => $id, 'project' => $projectId]);
@@ -275,9 +291,10 @@ final class EmailInviteModel
         try {
             $this->reserveSend($ownerId);
             $query = $this->database->prepare(
-                'SELECT invited_email, delivery_error, invalidated_at FROM dabing_email_invites '
-                . 'WHERE id = :id AND project_id = :project '
-                . 'AND claimed_at IS NULL FOR UPDATE'
+                'SELECT i.invited_email, i.delivery_error, i.invalidated_at FROM dabing_email_invites i '
+                . 'JOIN dabing_projects p ON p.id = i.project_id AND p.deleted_at IS NULL '
+                . 'WHERE i.id = :id AND i.project_id = :project '
+                . 'AND i.claimed_at IS NULL FOR UPDATE'
             );
             $query->execute(['id' => $id, 'project' => $projectId]);
             $row = $query->fetch(PDO::FETCH_ASSOC);
@@ -322,7 +339,7 @@ final class EmailInviteModel
             . 'LEFT JOIN dabing_users u ON LOWER(u.email) = LOWER(i.invited_email) '
             . 'WHERE i.code_hash = :hash AND i.delivered_at IS NOT NULL '
             . 'AND i.expires_at > UTC_TIMESTAMP() AND i.claimed_at IS NULL '
-            . 'AND i.invalidated_at IS NULL LIMIT 1'
+            . 'AND i.invalidated_at IS NULL AND p.deleted_at IS NULL LIMIT 1'
         );
         $query->execute(['hash' => $hash]);
         $row = $query->fetch(PDO::FETCH_ASSOC);
@@ -437,10 +454,12 @@ final class EmailInviteModel
     private function lockInvite(string $hash): ?array
     {
         $query = $this->database->prepare(
-            'SELECT id, project_id, invited_email, attempts FROM dabing_email_invites '
-            . 'WHERE code_hash = :hash AND delivered_at IS NOT NULL '
-            . 'AND expires_at > UTC_TIMESTAMP() AND claimed_at IS NULL '
-            . 'AND invalidated_at IS NULL FOR UPDATE'
+            'SELECT i.id, i.project_id, i.invited_email, i.attempts '
+            . 'FROM dabing_email_invites i JOIN dabing_projects p '
+            . 'ON p.id = i.project_id AND p.deleted_at IS NULL '
+            . 'WHERE i.code_hash = :hash AND i.delivered_at IS NOT NULL '
+            . 'AND i.expires_at > UTC_TIMESTAMP() AND i.claimed_at IS NULL '
+            . 'AND i.invalidated_at IS NULL FOR UPDATE'
         );
         $query->execute(['hash' => $hash]);
         $row = $query->fetch(PDO::FETCH_ASSOC);
@@ -473,6 +492,9 @@ final class EmailInviteModel
         $query = $this->database->prepare(
             'SELECT r.character_name FROM dabing_email_invite_roles r '
             . 'WHERE r.invite_id = :invite AND EXISTS ('
+            . 'SELECT 1 FROM dabing_projects p WHERE p.id = '
+            . '(SELECT i.project_id FROM dabing_email_invites i WHERE i.id = r.invite_id) '
+            . 'AND p.deleted_at IS NULL) AND EXISTS ('
             . 'SELECT 1 FROM dabing_project_chapters c JOIN dabing_script_lines l ON l.chapter_id = c.id '
             . 'WHERE c.project_id = :project AND CAST(l.character_name AS BINARY) = CAST(r.character_name AS BINARY))'
         );
