@@ -15382,6 +15382,25 @@ function ID3Tag() {
     }
 }
 
+/**
+ * Dabing modification (2026-11-29): select LAME's highest quality mode.
+ * Type: number
+ * Units: LAME quality index
+ * Scope: initialization of every MP3 encode
+ * Consumers: Mp3Encoder and lame_init_params
+ * Rationale: enable the most thorough noise shaping in this build for audio
+ * transients and high frequencies.
+ * Value: 0, the highest quality on LAME's scale
+ */
+const DABING_ENCODER_QUALITY = 0;
+
+/**
+ * Initialize a LAME encoder for PCM input.
+ * @param {number} channels - Number of PCM channels.
+ * @param {number} samplerate - PCM sample rate in Hz.
+ * @param {number} kbps - Target constant bitrate in kilobits per second.
+ * @returns {void} Sets up encodeBuffer and flush on the new encoder.
+ */
 function Mp3Encoder(channels, samplerate, kbps) {
     if (arguments.length != 3) {
         console.error('WARN: Mp3Encoder(channels, samplerate, kbps) not specified');
@@ -15422,7 +15441,7 @@ function Mp3Encoder(channels, samplerate, kbps) {
     gfp.in_samplerate = samplerate;
     gfp.brate = kbps;
     gfp.mode = MPEGMode.STEREO;
-    gfp.quality = 3;
+    gfp.quality = DABING_ENCODER_QUALITY;
     gfp.bWriteVbrTag = false;
     gfp.disable_reservoir = true;
     gfp.write_id3tag_automatic = false;

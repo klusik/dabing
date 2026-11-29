@@ -27,10 +27,11 @@ const TARGET_SAMPLE_RATE_HZ = 44100;
  * Units: kilobits per second
  * Scope: one MP3 take
  * Consumers: LAME encoder construction
- * Rationale: balance speech clarity and upload size.
- * Value: 128
+ * Rationale: use the highest standard MPEG-1 Layer III bitrate to give
+ * the encoder more room for speech transients and high frequencies.
+ * Value: 320
  */
-const TARGET_BITRATE_KBPS = 128;
+const TARGET_BITRATE_KBPS = 320;
 
 /**
  * Required encoded channel count.
@@ -83,14 +84,16 @@ const MAX_INPUT_SAMPLES = TARGET_SAMPLE_RATE_HZ * MAX_TAKE_SECONDS;
  * Units: bytes
  * Scope: one MP3 output buffer
  * Consumers: chunk accumulation and final allocation
- * Rationale: bound output allocation above a 184-second 128 kbps stream.
- * Value: 4194304
+ * Rationale: a 184-second, 320 kb/s stream is about 7.36 MB. Allow for
+ * encoder padding while keeping the allocation bounded.
+ * Value: 8388608 bytes (8 MiB)
  */
-const MAX_OUTPUT_BYTES = 4194304;
+const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 
 let encoderAvailable = false;
 try {
-    importScripts('./lame-all.js');
+    // Match the cache revision used by both worker callers.
+    importScripts('./lame-all.js?v=0.6.0');
     encoderAvailable = typeof lamejs !== 'undefined'
         && typeof lamejs.Mp3Encoder === 'function';
 } catch (error) {
@@ -121,7 +124,7 @@ function validateRequest(value) {
 /**
  * Convert one bounded PCM request into a transferable MP3 buffer.
  * @param {{samples:Int16Array,sampleRate:number}} request - Validated mono PCM.
- * @returns {ArrayBuffer} Encoded MP3 bytes.
+ * @returns {ArrayBuffer} MP3 bytes at 320 kb/s constant bitrate.
  * @throws {Error} If the encoder fails or output exceeds its bound.
  */
 function encodeMp3(request) {
