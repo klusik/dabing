@@ -80,7 +80,7 @@ final class EmailInviteController
                     );
                     $successMessage = $grant['roles'] === []
                         ? 'Vybrané postavy již účtu patřily; e-mail nebyl odeslán.'
-                        : 'Postavy byly přiřazeny a informační e-mail odeslán.';
+                        : 'Postavy byly přiřazeny. E-mail byl předán k odeslání.';
                 } else {
                     $this->service->sendToProject(
                         $projectId,
@@ -89,25 +89,37 @@ final class EmailInviteController
                         $roles,
                         $adminEmail
                     );
-                    $successMessage = 'E-mailová pozvánka byla odeslána.';
+                    $successMessage = 'Pozvánka byla předána k odeslání.';
                 }
             } else {
                 throw new FormError('Požadavek na pozvánku není platný.');
             }
         } catch (FormError $error) {
+            $requestId = Http::requestId();
+            $message = $error->getMessage();
+            $isMailFailure = str_starts_with(
+                $error->diagnosticId,
+                'invite.mail.'
+            );
+            if ($isMailFailure) {
+                $message .= ' (ID požadavku: ' . $requestId . ')';
+            }
             if ($wantsJson) {
                 Http::json([
                     'ok' => false,
-                    'message' => $error->getMessage(),
+                    'message' => $message,
+                    'diagnostic_id' => $error->diagnosticId,
+                    'request_id' => $requestId,
+                    'refresh_project' => $isMailFailure,
                 ], 422);
             }
-            Http::notice('error', $error->getMessage());
+            Http::notice('error', $message);
             Http::redirect('project', ['id' => $projectId]);
         }
         $message = $successMessage ?? match ($action) {
             'cancel' => 'Pozvánka byla zrušena.',
-            'resend' => 'Pozvánka byla znovu odeslána.',
-            default => 'E-mailová pozvánka byla odeslána.',
+            'resend' => 'Pozvánka byla předána k odeslání.',
+            default => 'Pozvánka byla předána k odeslání.',
         };
         if ($wantsJson) {
             Http::json(['ok' => true, 'message' => $message]);

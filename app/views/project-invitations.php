@@ -47,22 +47,33 @@ $inviteProjectId = (int) ($project['id'] ?? 0);
                 <legend>Přiřadit postavy (volitelné)</legend>
                 <?php foreach ($inviteVoices as $voice): ?>
                     <?php $character = (string) ($voice['character'] ?? ''); ?>
-                    <label class="invite-role-option">
+                    <?php $assignedNames = is_array($voice['assigned_names'] ?? null)
+                        ? $voice['assigned_names'] : []; ?>
+                    <?php $isOccupied = $assignedNames !== []; ?>
+                    <?php $assignedNamesText = implode(', ', array_map('strval', $assignedNames)); ?>
+                    <label class="invite-role-option<?= $isOccupied ? ' is-occupied' : ' is-free' ?>">
                         <input type="checkbox" name="roles[]" value="<?= Http::escape($character) ?>">
-                        <span><?= Http::escape($character) ?></span>
+                        <span class="invite-role-copy">
+                            <strong><?= Http::escape($character) ?></strong>
+                            <small class="invite-role-status"><?= $isOccupied ? 'Obsazená' : 'Volná' ?></small>
+                            <?php if ($isOccupied): ?>
+                                <small class="invite-role-assignees"><?= Http::escape($assignedNamesText) ?></small>
+                            <?php endif; ?>
+                        </span>
                     </label>
                 <?php endforeach; ?>
             </fieldset>
         <?php endif; ?>
         <input type="hidden" name="roles_end" value="1">
         <button class="button button-ink" type="submit">Odeslat</button>
+        <p class="invite-submit-status" data-invite-status aria-live="polite" role="status"></p>
     </form>
 </div>
 <?php if ($emailInvites !== []): ?>
     <div class="invite-email-list" aria-label="E-mailové pozvánky">
         <?php foreach ($emailInvites as $invite): ?>
             <?php $inviteStateLabels = [
-                'pending' => 'Odesílá se', 'sent' => 'Odesláno',
+                'pending' => 'Odesílá se', 'sent' => 'Předáno k odeslání',
                 'claimed' => 'Přijato', 'failed' => 'Chyba doručení',
                 'expired' => 'Vypršelo', 'cancelled' => 'Zrušeno',
             ]; ?>

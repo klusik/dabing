@@ -144,6 +144,8 @@ final class EmailInviteService
         if ($grant['roles'] === []) {
             return $grant;
         }
+        $requestId = Http::requestId();
+        $error = null;
         try {
             $sent = $this->mailer->sendRoleAssignmentNotice(
                 $grant['email'],
@@ -152,14 +154,26 @@ final class EmailInviteService
                 $grant['roles'],
                 $adminEmail
             );
-        } catch (Throwable) {
+        } catch (Throwable $caught) {
             $sent = false;
+            $error = $caught;
         }
         if (!$sent) {
+            $diagnosticId = $error instanceof FormError
+                ? $error->diagnosticId : 'invite.mail.transport';
+            $this->logMailResult('existing_account', 'failed', $requestId, $diagnosticId);
+            $reason = $error instanceof FormError
+                ? $error->getMessage()
+                : 'Poštovní služba zprávu nepřevzala. '
+                    . 'Zkontrolujte nastavení PHP mail().';
             throw new FormError(
-                'Postavy byly přiřazeny, ale informační e-mail se nepodařilo odeslat.'
+                'Postavy byly přiřazeny, ale e-mail nebyl předán k odeslání. '
+                    . $reason,
+                $diagnosticId,
+                $error
             );
         }
+        $this->logMailResult('existing_account', 'accepted', $requestId, 'invite.mail.accepted');
         return $grant;
     }
 
@@ -223,32 +237,91 @@ final class EmailInviteService
         string $adminEmail
     ): void
     {
+        $requestId = Http::requestId();
+        $transportAccepted = false;
         try {
             $sentAt = gmdate('Y-m-d H:i:s');
             $expiry = (new DateTimeImmutable($sentAt, new DateTimeZone('UTC')))
                 ->modify('+' . self::INVITE_TTL_SECONDS . ' seconds')
                 ->format('Y-m-d H:i:s');
-            if (!$this->mailer->sendInvite(
+            $accepted = $this->mailer->sendInvite(
                 $email,
                 $code,
                 $roles,
                 $this->localDate($expiry),
                 $adminEmail
-            )
-                || !$this->invites->markDelivered($id, $hash, $sentAt, $expiry)) {
-                throw new FormError('E-mail se nepodařilo odeslat. Zkontrolujte nastavení pošty.');
+            );
+            if (!$accepted) {
+                throw new FormError(
+                    'Poštovní služba zprávu nepřevzala. '
+                    . 'Zkontrolujte nastavení PHP mail().',
+                    'invite.mail.transport'
+                );
+            }
+            $transportAccepted = true;
+            $this->logMailResult(
+                'invitation', 'accepted', $requestId, 'invite.mail.accepted', $id
+            );
+            if (!$this->invites->markDelivered($id, $hash, $sentAt, $expiry)) {
+                throw new FormError(
+                    'Poštovní server zprávu přijal, ale stav pozvánky se nepodařilo uložit.',
+                    'invite.mail.state'
+                );
             }
         } catch (Throwable $error) {
+            $diagnosticId = $error instanceof FormError
+                ? $error->diagnosticId
+                : ($transportAccepted ? 'invite.mail.state' : 'invite.mail.transport');
+            $message = $error instanceof FormError
+                ? $error->getMessage()
+                : ($transportAccepted
+                    ? 'Poštovní server zprávu přijal, ale stav pozvánky se '
+                        . 'nepodařilo uložit.'
+                    : 'Poštovní služba zprávu nepřevzala. '
+                        . 'Zkontrolujte nastavení PHP mail().');
+            $this->logMailResult(
+                'invitation', 'failed', $requestId, $diagnosticId, $id
+            );
             $this->invites->markFailed(
                 $id,
                 $hash,
-                'Nepodařilo se doručit e-mail; zkontrolujte nastavení pošty.'
+                $message
             );
             if ($error instanceof FormError) {
                 throw $error;
             }
-            throw new FormError('E-mail se nepodařilo odeslat. Zkontrolujte nastavení pošty.');
+            throw new FormError($message, $diagnosticId, $error);
         }
+    }
+
+    /** Write a privacy-safe structured result for one mail attempt.
+     * @param string $operation invitation or existing_account.
+     * @param string $result accepted or failed.
+     * @param string $requestId Opaque request correlation identifier.
+     * @param string $diagnosticId Stable safe reason identifier.
+     * @param int|null $inviteId Invitation identifier, or null for account notices.
+     * @return void No return value.
+     */
+    private function logMailResult(
+        string $operation,
+        string $result,
+        string $requestId,
+        string $diagnosticId,
+        ?int $inviteId = null
+    ): void {
+        $event = [
+            'event' => 'email_invite.' . $result,
+            'operation' => $operation,
+            'request_id' => $requestId,
+            'diagnostic_id' => $diagnosticId,
+        ];
+        if ($inviteId !== null) {
+            $event['invite_id'] = $inviteId;
+        }
+        error_log(json_encode(
+            $event,
+            JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR
+        ));
     }
 
     /** Preview a delivered, active code.
