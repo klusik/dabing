@@ -1655,6 +1655,34 @@ function syncProjectShell(current, next) {
 
     const currentInviteList = current.querySelector('.invite-email-list');
     const nextInviteList = next.querySelector('.invite-email-list');
+    const currentRoleList = current.querySelector('.invite-role-list');
+    const nextRoleList = next.querySelector('.invite-role-list');
+    if (currentRoleList && nextRoleList
+        && currentRoleList.innerHTML !== nextRoleList.innerHTML) {
+        const checkedValues = new Set(Array.from(
+            currentRoleList.querySelectorAll('input[type="checkbox"]:checked'),
+            (input) => input.value
+        ));
+        const focusedValue = document.activeElement instanceof HTMLInputElement
+            && currentRoleList.contains(document.activeElement)
+            ? document.activeElement.value : null;
+        nextRoleList.querySelectorAll('input[type="checkbox"]').forEach((input) => {
+            input.checked = checkedValues.has(input.value);
+        });
+        currentRoleList.replaceWith(nextRoleList);
+        if (focusedValue !== null) {
+            Array.from(nextRoleList.querySelectorAll('input[type="checkbox"]'))
+                .find((input) => input.value === focusedValue)
+                ?.focus({ preventScroll: true });
+        }
+    } else if (currentRoleList && !nextRoleList) {
+        currentRoleList.remove();
+    } else if (!currentRoleList && nextRoleList) {
+        current.querySelector('.invite-email-tools form')?.insertBefore(
+            nextRoleList,
+            current.querySelector('.invite-email-tools [name="roles_end"]')
+        );
+    }
     const focusedInviteForm = document.activeElement instanceof Element
         ? document.activeElement.closest('.invite-email-row form') : null;
     const focusedInviteId = focusedInviteForm?.querySelector('[name="invite_id"]')?.value;
@@ -2299,6 +2327,9 @@ function bindProjectLive(root) {
         event.preventDefault();
         if (form.dataset.pending === 'true') return;
         const isAudioProfile = form.matches('[data-audio-profile-assignment]');
+        const isInviteForm = form.closest('.invite-popover') !== null;
+        const inviteStatus = isInviteForm
+            ? form.closest('.invite-popover').querySelector('[data-invite-status]') : null;
         const profileSelect = isAudioProfile ? form.querySelector('[name="profile"]') : null;
         const submittedChoice = profileSelect?.value ?? '';
         const characterSelect = form.querySelector('[name="character"]');
@@ -2307,6 +2338,11 @@ function bindProjectLive(root) {
         const submittedUserId = userSelect?.value ?? '';
         const payload = new FormData(form);
         form.dataset.pending = 'true';
+        if (isInviteForm && inviteStatus) {
+            inviteStatus.classList.remove('is-error');
+            inviteStatus.textContent = form.querySelector('[name="action"]')?.value === 'cancel'
+                ? 'Ruším pozvánku…' : 'Odesílám pozvánku…';
+        }
         if (isAudioProfile) {
             form.querySelectorAll('select').forEach((select) => { select.disabled = true; });
             const status = form.querySelector('[data-audio-profile-status]');
@@ -2318,10 +2354,16 @@ function bindProjectLive(root) {
         const formStatus = form.closest('[data-panel]')?.querySelector(
             '[data-panel-status]'
         );
-        const say = (message) => {
+        const say = (message, isError = false) => {
+            if (isInviteForm && inviteStatus) {
+                inviteStatus.textContent = message;
+                inviteStatus.classList.toggle('is-error', isError);
+                return;
+            }
             if (formStatus) formStatus.textContent = message;
             setProjectStatus(root, message);
         };
+        let result = null;
         try {
             const response = await fetch(form.action, {
                 method: 'POST',
@@ -2330,7 +2372,6 @@ function bindProjectLive(root) {
                 credentials: 'same-origin',
                 ...(isAudioProfile ? { keepalive: true } : {}),
             });
-            let result;
             try {
                 result = await response.json();
             } catch (error) {
@@ -2363,7 +2404,10 @@ function bindProjectLive(root) {
                 const status = form.querySelector('[data-audio-profile-status]');
                 if (status) status.textContent = message;
             }
-            say(message);
+            say(message, isInviteForm);
+            if (isInviteForm && result?.refresh_project === true) {
+                window.dispatchEvent(new Event('dabing:project-refresh'));
+            }
         } finally {
             if (isAudioProfile) {
                 form.querySelectorAll('select').forEach((select) => { select.disabled = false; });
